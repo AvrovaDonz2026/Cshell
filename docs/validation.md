@@ -33,6 +33,27 @@ Auth layout geometry is checked by `scripts/sub2api-browser.mjs` against the pro
 
 This is a presentation check performed in the real-backend browser acceptance run; it does not mock API routes or business responses. Vitest remains backend-independent. All functional/API/browser flows use real Sub2API; there is no auth geometry test that assumes a backend is already listening at `127.0.0.1:18080`.
 
+## Local full CI matrix
+
+`scripts/ci-local.mjs` mirrors the required jobs of `.github/workflows/ci.yml` and takes a subcommand as its first positional argument. `all` (the default) runs static checks, the container image checks, the real-backend matrix, and the Bot end-to-end contract. The remaining subcommands run one slice each:
+
+- `static` — Rust fmt/tests/clippy/build, Rust license gate, proxy smoke tests, web lint/typecheck/test/build, the npm license gate, release artifact packaging/check, harness unit tests, and Bot unit tests against a real Redis container.
+- `image` — container image build plus release contents inspection.
+- `backends` — for each selected mode, an isolated real Sub2API instance, the API integration contract, and the Chromium browser gate. With no `--mode`, both `baseline-source` and `latest-image` run; `--mode=<name>` selects a single one.
+- `bot` — the Bot end-to-end contract described in the next section.
+- `status` — prints a JSON list of leftover `cshell-*` containers from previous runs.
+- `cleanup` — force-removes leftover `cshell-*` containers, volumes, and networks.
+
+Useful options: `--engine=docker|podman` (Podman is auto-selected when Docker is unavailable), `--mode=baseline-source|latest-image`, and `--checks=<name1>,<name2>` to rerun only named `static` phases by their exact phase names (for example `--checks=rust-fmt,web-build` after fixing formatting or web code). Reports, per-backend manifests, browser artifacts, and sanitized stage output are written to `artifacts/ci-local/<run-id>/report.json`. Playwright Chromium must already be installed (`pnpm --dir web exec playwright install chromium`). Runtime services and temporary containers are cleaned up after each backend; credentials are generated locally unless CI-style test values are supplied in the environment. The source baseline build and Chromium run can take several minutes.
+
+Note the npm license gate runs after the web build (mirroring CI), so it inspects the dependency closure of the production build.
+
+## Bot end-to-end contract (local)
+
+`scripts/bot-local-e2e.mjs` (also runnable via `node scripts/ci-local.mjs bot`) exercises the Telegram binding feature against fully real components: a real Sub2API upstream (latest image by default, `BOT_E2E_SUB2API_MODE=baseline-source` to override), the real Cshell binary and its authenticated `/bot/v1/bindings/code` relay, the real Bot HTTP binding server, and a dedicated password-protected Redis vault container started the same way `compose.example.yml` does. Only the Telegram transport is simulated: updates are injected through `handleUpdate` and outgoing messages are recorded in memory, so no `TELEGRAM_BOT_TOKEN` and no Telegram network traffic is involved.
+
+The contract verifies that an unauthenticated relay request is rejected with 401, a mismatched email is rejected with 403 before reaching the Bot service, an attacker-supplied `sub2api_user_id` is ignored in favor of the verified upstream profile id, binding succeeds via `/start <code>`, two bound users only see their own account data, an expired access token triggers exactly one upstream refresh under concurrent `/account` requests without unbinding, the 72-hour absolute TTL removes the session and chat mappings atomically, and `/unbind` deletes all vault keys. The debug Cshell binary and `web/dist` must already be built (for example via `node scripts/ci-local.mjs static`). Set `BOT_E2E_KEEP=1` to keep the Redis vault container for inspection. Every secret is sanitized before it reaches stdout/stderr or the JSON report, which lands at `/tmp/bot-local-e2e-*/report.json`.
+
 ## Real-backend browser gate
 
 CI runs `scripts/sub2api-browser.mjs` against the production bundle and real Sub2API, for both fixed source baseline `2af3f1e15c98c893a89255a037f551046883b8c0` and latest image pinned to its resolved digest. It fails closed on missing credentials, unavailable upstream, interactive captcha, non-loopback base URL, runtime/console/request/HTTP errors, and undeclared negative responses. CI separately runs `scripts/sub2api-integration.mjs` for real API contracts. See [compatibility.md](compatibility.md) for CI and historical evidence boundaries.
