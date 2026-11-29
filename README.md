@@ -1,6 +1,6 @@
 # Cshell
 
-Cshell 是部署在 [Sub2API](https://github.com/Wei-Shaw/sub2api) 前面的 Rust 反向代理与独立 Vue 用户界面。兼容基线仍为固定提交 [`2af3f1e`](https://github.com/Wei-Shaw/sub2api/tree/2af3f1e15c98c893a89255a037f551046883b8c0)：`web/` 是为本项目编写的原创用户 SPA，通过同源 `/api/v1` 调用独立部署的 Sub2API；用户、权限、余额、支付、会话和持久化数据均由 Sub2API 管理，Cshell 不需要数据库、Redis 或独立账号。
+Cshell 是部署在 [Sub2API](https://github.com/Wei-Shaw/sub2api) 前面的 Rust 反向代理与独立 Vue 用户界面，可选附带独立 Telegram 账户查询 Bot。兼容基线仍为固定提交 [`2af3f1e`](https://github.com/Wei-Shaw/sub2api/tree/2af3f1e15c98c893a89255a037f551046883b8c0)：`web/` 是为本项目编写的原创用户 SPA，通过同源 `/api/v1` 调用独立部署的 Sub2API；用户、权限、余额、支付、会话和持久化数据均由 Sub2API 管理，Cshell 不需要数据库、Redis 或独立账号。
 
 Cshell 只在明确允许的页面路径返回新版界面，构建资源位于 `/_cshell/`。原版管理后台 `/admin`、初始化向导 `/setup`、API、模型网关及其他路径均交给固定的 Sub2API 实例处理。上游需要提供原版内嵌前端，才能访问原版管理后台和初始化向导。
 
@@ -8,7 +8,7 @@ API 形状与素材分类见 [docs/api-contracts.md](docs/api-contracts.md) 与 
 
 ## Docker Compose
 
-先准备已运行的 Sub2API；示例只启动 Cshell。将示例配置复制为 `.env`，并按下述网络方式设置上游地址。
+先准备已运行的 Sub2API；Compose 示例启动 Cshell、Telegram Bot 及 Bot 专用 Redis（Sub2API 本身仍需单独部署）。将示例配置复制为 `.env`，并按下述网络方式设置上游地址。
 
 ```sh
 cp .env.example .env
@@ -17,6 +17,10 @@ docker compose -f compose.example.yml up --build -d
 curl -fsS http://127.0.0.1:8080/_cshell/health
 curl -fsS http://127.0.0.1:8080/_cshell/ready
 ```
+
+设置 `.env` 中的 `TELEGRAM_BOT_TOKEN`、`BOT_TOKEN_ENCRYPTION_KEY`、`BOT_REDIS_PASSWORD` 和 `BOT_INTERNAL_AUTH_TOKEN` 后启动。Bot 的 Telegram token、专用 Redis 密码和会话加密密钥只进入独立 Bot/Redis 服务；Cshell 仅持有内部 relay token。加密密钥必须是仅 Bot 可见的 base64 32 字节随机值。用户先在 Telegram Bot 发送 `/chatid`，再在个人资料页填写返回的 chat ID 并重新输入密码进行一次独立授权；验证码只允许该聊天兑换，Bot 使用密码执行一次独立登录，保存加密 token，绝对期限最长 72 小时，过期或解绑后删除；浏览器 refresh token 不会共享。Redis 为 Bot 专用，不复用 Sub2API Redis。
+
+登录后在“个人资料”生成一次性验证码，在 Telegram 对 Bot 发送 `/start 验证码`，绑定后用 `/account` 查询脱敏账户摘要，`/unbind` 解绑。验证码有时限且只能使用一次。
 
 - **Sub2API 运行在宿主机**：`SUB2API_UPSTREAM=http://host.docker.internal:8081` 是示例，替换端口。Compose 用 Linux Docker 的 `host-gateway` 映射提供这个地址。上游监听地址必须可从容器网桥到达；仅在宿主机的 `127.0.0.1` 监听的服务对容器不可达。限制防火墙访问范围，避免为了连容器而直接开放上游到公网。
 - **Sub2API 运行在另一组容器**：设置 `CSHELL_NETWORK_EXTERNAL=true`，把 `CSHELL_NETWORK` 设置为现有共享网络的实际名称。若上游容器在该网络上的 DNS 别名为 `sub2api`、容器端口为 `8080`，设置 `SUB2API_UPSTREAM=http://sub2api:8080`。无需把上游端口发布到宿主机；这里用容器端口。
@@ -68,7 +72,7 @@ node scripts/cshell-local-real.mjs reset  # 停服务并清空数据库卷
 
 页面通过同源 `/api/v1` 与 Sub2API 通信。上游前端在浏览器 `localStorage` 保存 access token、refresh token 和用户信息，并用 `Authorization: Bearer …` 调用 API；部分流程还使用 `sessionStorage` 或上游 Cookie。新版界面与原版后台同源时共享该浏览器存储，但管理员权限仍由上游判定。迁移到新域名不会迁移旧站点的浏览器会话，用户通常需要重新登录。
 
-所有用户业务都由 Sub2API API 完成：注册、登录、OAuth、用户资料、API Key 管理、模型广场、用量、订阅、余额充值、订单核验、兑换码和支付回调分别通过上游 `/api/v1/*` 接口处理。Cshell 不创建或修改这些业务数据，也不保存本地数据库、Redis、支付订单或账号状态；浏览器只访问 Cshell 的同源路径，由 Rust 代理原样转发到 `SUB2API_UPSTREAM`。`/v1/*` 则是同一上游的 AI 网关路径，支持流式响应和 WebSocket 透传。
+所有用户业务都由 Sub2API API 完成：注册、登录、OAuth、用户资料、API Key 管理、模型广场、用量、订阅、余额充值、订单核验、兑换码和支付回调分别通过上游 `/api/v1/*` 接口处理。Telegram Bot 是独立可选服务，其绑定/限流状态存于专用 Redis，不改变 Cshell 无数据库/Redis的架构。Cshell 不创建或修改这些业务数据，也不保存本地数据库、Redis、支付订单或账号状态；浏览器只访问 Cshell 的同源路径，由 Rust 代理原样转发到 `SUB2API_UPSTREAM`。`/v1/*` 则是同一上游的 AI 网关路径，支持流式响应和 WebSocket 透传。
 
 生产应使用专用 HTTPS 域名，不要与不受信任的应用共用 origin。代理或日志系统不要记录 Authorization、Cookie、支付/身份回调内容或带凭据的查询字符串。不要把会话令牌、API 密钥或支付密钥放进 `VITE_*`；这些值可进入浏览器包。
 

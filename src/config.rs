@@ -43,6 +43,12 @@ impl Origin {
     }
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+        || host == "localhost"
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub upstream: Origin,
@@ -51,6 +57,8 @@ pub struct Config {
     pub static_dir: PathBuf,
     pub trusted_proxies: Vec<IpNet>,
     pub connect_timeout: Duration,
+    pub bot_api: Option<Origin>,
+    pub bot_internal_token: Option<String>,
 }
 
 #[derive(Debug)]
@@ -93,6 +101,36 @@ impl Config {
         let upstream =
             origin("SUB2API_UPSTREAM")?.ok_or(ConfigError("SUB2API_UPSTREAM", "is required"))?;
         let public = origin("CSHELL_PUBLIC_URL")?;
+        let bot_api = origin("CSHELL_BOT_API_URL")?;
+        let allow_private_bot_http = lookup("CSHELL_BOT_ALLOW_PRIVATE_HTTP")?
+            .as_deref()
+            .is_some_and(|value| value == "true");
+        if bot_api.as_ref().is_some_and(|origin| {
+            origin.scheme != Scheme::HTTPS
+                && !origin.url.host_str().is_some_and(is_loopback_host)
+                && !allow_private_bot_http
+        }) {
+            return Err(ConfigError(
+                "CSHELL_BOT_API_URL",
+                "must use HTTPS unless loopback or CSHELL_BOT_ALLOW_PRIVATE_HTTP=true",
+            ));
+        }
+        let bot_internal_token = lookup("CSHELL_BOT_INTERNAL_TOKEN")?;
+        if bot_api.is_some() != bot_internal_token.is_some() {
+            return Err(ConfigError(
+                "CSHELL_BOT_API_URL/CSHELL_BOT_INTERNAL_TOKEN",
+                "must be configured together",
+            ));
+        }
+        if bot_internal_token
+            .as_ref()
+            .is_some_and(|value| value.len() < 32)
+        {
+            return Err(ConfigError(
+                "CSHELL_BOT_INTERNAL_TOKEN",
+                "must contain at least 32 characters",
+            ));
+        }
         let listen = lookup("CSHELL_LISTEN")?
             .unwrap_or_else(|| "0.0.0.0:8080".into())
             .parse()
@@ -136,6 +174,8 @@ impl Config {
             static_dir: static_dir.into(),
             trusted_proxies,
             connect_timeout: Duration::from_secs(connect_timeout),
+            bot_api,
+            bot_internal_token,
         })
     }
 }
@@ -171,6 +211,24 @@ mod tests {
         ] {
             assert!(Origin::parse(value).is_none(), "{value}");
         }
+    }
+
+    #[test]
+    fn bot_relay_requires_secure_transport_except_loopback() {
+        let config = |bot: &str, private_http: bool| {
+            Config::from_lookup(|key| match key {
+                "SUB2API_UPSTREAM" => Some("http://127.0.0.1".into()),
+                "CSHELL_BOT_API_URL" => Some(bot.into()),
+                "CSHELL_BOT_INTERNAL_TOKEN" => Some("a".repeat(40)),
+                "CSHELL_BOT_ALLOW_PRIVATE_HTTP" if private_http => Some("true".into()),
+                _ => None,
+            })
+        };
+        assert!(!is_loopback_host("telegram-bot"));
+        assert!(config("http://telegram-bot:8090", false).is_err());
+        assert!(config("http://telegram-bot:8090", true).is_ok());
+        assert!(config("https://telegram-bot.example", false).is_ok());
+        assert!(config("http://127.0.0.1:8090", false).is_ok());
     }
 
     #[test]

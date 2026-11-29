@@ -366,6 +366,16 @@ export default {
     newPassword: "Новый пароль",
     saved: "Сохранено",
     passwordChanged: "Пароль обновлён",
+    telegramTitle: 'Бот аккаунта Telegram',
+    telegramCaption: 'Привяжите аккаунт, чтобы проверять его состояние в Telegram. Одноразовый код скоро истечёт.',
+    telegramBound: 'К этому аккаунту привязан чат Telegram.',
+    telegramNotBound: 'Чат Telegram не привязан.',
+    telegramPasswordLabel: 'Повторно введите пароль, чтобы отдельно авторизовать сеанс бота на срок до 72 часов.',
+    telegramGenerate: 'Создать одноразовый код',
+    telegramCodeReady: 'Отправьте боту команду /start КОД.',
+    telegramCodeExpires: 'Истекает через {seconds} с.',
+    telegramCopied: 'Код скопирован.',
+    telegramCopyFailed: 'Не удалось скопировать код; выделите его вручную.'
   },
   subscriptions: {
     subtitle: "Планы, подключённые к аккаунту, и сроки их действия.",

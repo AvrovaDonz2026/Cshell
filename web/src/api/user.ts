@@ -21,3 +21,12 @@ export function updatePassword(input: {
     body: input,
   })
 }
+
+export interface TelegramBindingCode {
+  code: string
+  expires_in: number
+}
+
+export function createTelegramBindingCode(input: { email: string; password: string }): Promise<TelegramBindingCode> {
+  return apiRequest<TelegramBindingCode>('/bot/v1/bindings/code', { method: 'POST', body: input })
+}

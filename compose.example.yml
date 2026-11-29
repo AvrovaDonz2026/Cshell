@@ -11,12 +11,59 @@ services:
       - .env
     environment:
       SUB2API_UPSTREAM: ${SUB2API_UPSTREAM:?Set SUB2API_UPSTREAM in .env}
+      CSHELL_BOT_API_URL: http://telegram-bot:8090
+      CSHELL_BOT_INTERNAL_TOKEN: ${BOT_INTERNAL_AUTH_TOKEN:?Set BOT_INTERNAL_AUTH_TOKEN in .env}
+      CSHELL_BOT_ALLOW_PRIVATE_HTTP: "true"
     ports:
       - "${CSHELL_HOST_BIND:-127.0.0.1}:${CSHELL_HOST_PORT:-8080}:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     networks:
       - upstream
+      - bot-private
+
+  bot-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$BOT_REDIS_PASSWORD\""]
+    environment:
+      BOT_REDIS_PASSWORD: ${BOT_REDIS_PASSWORD:?Set BOT_REDIS_PASSWORD in .env}
+    volumes:
+      - bot-redis-data:/data
+    networks:
+      - bot-private
+      - upstream
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$BOT_REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  telegram-bot:
+    build: ./bot
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      BOT_REDIS_URL: redis://:${BOT_REDIS_PASSWORD:?Set BOT_REDIS_PASSWORD in .env}@bot-redis:6379/0
+      BOT_INTERNAL_AUTH_TOKEN: ${BOT_INTERNAL_AUTH_TOKEN:?Set BOT_INTERNAL_AUTH_TOKEN in .env}
+      BOT_TOKEN_ENCRYPTION_KEY: ${BOT_TOKEN_ENCRYPTION_KEY:?Set BOT_TOKEN_ENCRYPTION_KEY in .env}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
+      SUB2API_API_BASE_URL: ${SUB2API_UPSTREAM:?Set SUB2API_UPSTREAM in .env}
+    depends_on:
+      bot-redis:
+        condition: service_healthy
+    expose: ["8090"]
+    networks:
+      - bot-private
+      - upstream
+
+volumes:
+  bot-redis-data:
 
 networks:
   upstream:
@@ -25,4 +72,6 @@ networks:
     # to that network's exact name; Sub2API must be reachable as "sub2api" there.
     name: ${CSHELL_NETWORK:-cshell_default}
     external: ${CSHELL_NETWORK_EXTERNAL:-false}
+  bot-private:
+    internal: true
 

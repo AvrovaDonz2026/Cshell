@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { fetchProfile, updatePassword, updateProfile } from '@/api/user'
+import { createTelegramBindingCode, fetchProfile, updatePassword, updateProfile } from '@/api/user'
 import type { User } from '@/api/types'
 import { ApiError } from '@/api/types'
 import Button from '@/components/primitives/Button.vue'
@@ -20,6 +20,14 @@ const saving = ref(false)
 const changingPassword = ref(false)
 const error = ref('')
 const message = ref('')
+const telegramCode = ref('')
+const telegramPassword = ref('')
+
+const telegramCodeExpires = ref(0)
+const creatingTelegramCode = ref(false)
+const telegramError = ref('')
+const telegramMessage = ref('')
+const telegramBound = ref(false)
 
 async function load(): Promise<void> {
   loading.value = true
@@ -34,6 +42,35 @@ async function load(): Promise<void> {
         : t('common.error')
   } finally {
     loading.value = false
+  }
+}
+
+async function onCreateTelegramCode(): Promise<void> {
+  creatingTelegramCode.value = true
+  telegramError.value = ''
+  telegramMessage.value = ''
+  telegramCode.value = ''
+  try {
+    if (!profile.value) return
+    const password = telegramPassword.value
+    telegramPassword.value = ''
+    const result = await createTelegramBindingCode({ email: profile.value.email, password })
+    telegramCode.value = result.code
+    telegramCodeExpires.value = result.expires_in
+    telegramMessage.value = t('profile.telegramCodeReady')
+  } catch (err) {
+    telegramError.value = err instanceof Error ? err.message : t('common.error')
+  } finally {
+    creatingTelegramCode.value = false
+  }
+}
+
+async function onCopyTelegramCode(): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(telegramCode.value)
+    telegramMessage.value = t('profile.telegramCopied')
+  } catch {
+    telegramError.value = t('profile.telegramCopyFailed')
   }
 }
 
@@ -133,6 +170,33 @@ onMounted(() => {
             </Button>
           </div>
         </form>
+
+        <section class="panel" aria-labelledby="telegram-binding-title">
+          <div class="panel__head">
+            <h2 id="telegram-binding-title" class="panel__title">{{ t('profile.telegramTitle') }}</h2>
+            <p class="panel__caption">{{ t('profile.telegramCaption') }}</p>
+          </div>
+          <p class="panel__caption">{{ telegramBound ? t('profile.telegramBound') : t('profile.telegramNotBound') }}</p>
+
+          <label v-if="!telegramCode" class="field">
+            <span class="field__label">{{ t('profile.telegramPasswordLabel') }}</span>
+            <Input v-model="telegramPassword" type="password" autocomplete="current-password" required />
+          </label>
+          <label v-if="!telegramCode" class="field">
+            <span class="field__label">{{ t('profile.telegramPasswordLabel') }}</span>
+            <Input v-model="telegramPassword" type="password" autocomplete="current-password" required />
+          </label>
+          <div v-if="telegramCode" class="telegram-code" role="status">{{ telegramCode }}</div>
+          <p v-if="telegramCode" class="panel__caption">{{ t('profile.telegramCodeExpires', { seconds: telegramCodeExpires }) }}</p>
+          <p v-if="telegramError" class="error" role="alert">{{ telegramError }}</p>
+          <p v-if="telegramMessage" class="ok" role="status">{{ telegramMessage }}</p>
+          <div class="panel__actions">
+            <Button type="button" :disabled="creatingTelegramCode || !telegramPassword" @click="onCreateTelegramCode">
+              {{ creatingTelegramCode ? t('common.loading') : t('profile.telegramGenerate') }}
+            </Button>
+            <Button v-if="telegramCode" type="button" variant="secondary" @click="onCopyTelegramCode">{{ t('keys.copy') }}</Button>
+          </div>
+        </section>
 
         <form class="panel" @submit.prevent="onChangePassword">
           <div class="panel__head">
@@ -297,6 +361,13 @@ onMounted(() => {
   margin: 0;
   font-size: 0.9rem;
   overflow-wrap: anywhere;
+}
+
+.telegram-code {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  font-variant-numeric: tabular-nums;
 }
 
 .state {

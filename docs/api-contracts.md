@@ -107,3 +107,8 @@ Query: `page`, `page_size`. Response: `items`, `total`, `page`, `page_size`, `pa
 ## Proxy boundary
 
 Cshell serves the independent SPA for allowlisted user document routes and `/_cshell/*` assets. All `/api/v1/*`, `/admin/*`, `/setup/*`, `/v1/*`, and webhooks are reverse-proxied to Sub2API unchanged.
+
+
+## Telegram account bot boundary
+
+The optional Bot does not use a Sub2API Admin API key. From the authenticated Profile page, the user re-enters their password once to authorize a separate Bot login session. Cshell verifies the caller’s current `GET /api/v1/user/profile` identity and relays only the verified user ID/email and password to the private Bot endpoint. Bot performs one `/api/v1/auth/login`, verifies returned profile ID/email, discards the password, and stores the separate session as AES-256-GCM ciphertext in Bot-only Redis. The record has a fixed 72-hour absolute expiry; subsequent refreshes rotate stored credentials without extending that expiry. `/account` calls only the bound user's authenticated `/api/v1/user/profile`. Unbind, expiration, and refresh/profile failures delete the session ciphertext and mappings. The browser refresh credential is never sent to Bot, preventing mutual refresh-token invalidation.

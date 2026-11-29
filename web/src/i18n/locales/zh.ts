@@ -336,6 +336,16 @@ export default {
     newPassword: '新密码',
     saved: '已保存',
     passwordChanged: '密码已更新',
+    telegramTitle: 'Telegram 账户查询 Bot',
+    telegramCaption: '绑定账户后可在 Telegram 查询账户状态。一次性验证码会很快过期。',
+    telegramBound: '此账户已绑定 Telegram 聊天。',
+    telegramNotBound: '尚未绑定 Telegram 聊天。',
+    telegramPasswordLabel: '请重新输入账户密码，为 Bot 单独授权最长 72 小时的会话。',
+    telegramGenerate: '生成一次性验证码',
+    telegramCodeReady: '在 Bot 中发送 /start 验证码以完成绑定。',
+    telegramCodeExpires: '{seconds} 秒后过期。',
+    telegramCopied: '验证码已复制。',
+    telegramCopyFailed: '无法复制验证码，请手动选择并复制。'
   },
   subscriptions: {
     subtitle: '当前账户的套餐及其到期时间。',
