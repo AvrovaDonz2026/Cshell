@@ -17,7 +17,7 @@
 //   - isolation: two bound users only ever see their own profile
 //   - refresh: expired access token triggers exactly one real upstream refresh that
 //     rotates tokens under concurrency without unbinding
-//   - TTL: an expired 72h absolute session is removed together with its chat mapping
+//   - TTL: session and both chat mappings share and retain the absolute 72h expiry
 //   - unbind: /unbind deletes the encrypted session and both mapping keys
 //
 // Required env: none. Optional:
@@ -34,7 +34,6 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { commandConfigure, commandDown, commandUp, sanitize as harnessSanitize } from './sub2api-ci-upstream.mjs';
 import { createBot } from '../bot/src/index.js';
-import { createCore } from '../bot/src/core.js';
 
 // ioredis lives in bot/node_modules; resolve it from the bot package so this
 // script can run from the repository root without a root-level install.
@@ -262,16 +261,18 @@ try {
   assert(cshellUp.ok, `Cshell did not become healthy; see ${cshellLogPath}`);
   record('cshell-ready', { cshellBase });
 
+  const chatA = '7001';
+  const chatB = '7002';
   // 6. Relay contract through the real Cshell proxy.
-  const relay = (user, { email, token } = {}) => fetch(`${cshellBase}/bot/v1/bindings/code`, {
+  const relay = (user, { email, token, telegramChatId } = {}) => fetch(`${cshellBase}/bot/v1/bindings/code`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ email: email ?? user.email, password: user.password, sub2api_user_id: 999999 }),
+    body: JSON.stringify({ email: email ?? user.email, password: user.password, telegram_chat_id: telegramChatId, sub2api_user_id: 999999 }),
     signal: AbortSignal.timeout(20_000),
   });
-  const unauthed = await relay(users[0], { token: undefined });
+  const unauthed = await relay(users[0], { token: undefined, telegramChatId: chatA });
   assert(unauthed.status === 401, `unauthenticated relay expected 401, got ${unauthed.status}`);
-  const attacker = await relay(users[0], { token: users[0].accessToken });
+  const attacker = await relay(users[0], { token: users[0].accessToken, telegramChatId: chatA });
   const attackerText = await attacker.text();
   assert(attacker.status === 201, `relay with browser token expected 201, got ${attacker.status}`, attackerText);
   const attackerIssued = JSON.parse(attackerText);
@@ -281,7 +282,7 @@ try {
   const mismatched = await fetch(`${cshellBase}/bot/v1/bindings/code`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${users[1].accessToken}` },
-    body: JSON.stringify({ email: users[0].email, password: users[1].password }),
+    body: JSON.stringify({ email: users[0].email, password: users[1].password, telegram_chat_id: chatB }),
     signal: AbortSignal.timeout(20_000),
   });
   assert(mismatched.status === 403, `mismatched email relay expected 403, got ${mismatched.status}`);
@@ -289,22 +290,28 @@ try {
   record('relay-contract', { unauthenticated: unauthed.status, attackerIdOverwritten: true, mismatched: mismatched.status, botUntouchedOnMismatch: true });
 
   // 7. Bind user A via /start, then exercise isolation with user B.
-  await bot.handleUpdate({ message: { chat: { id: 7001 }, text: `/start ${attackerIssued.code}` } });
+  await bot.handleUpdate({ message: { chat: { id: 7003, type: 'private' }, text: `/start ${attackerIssued.code}` } });
+  assert(telegram.sent.at(-1)?.text === 'Invalid or expired code. Request a new one from Cshell.', 'a different private chat redeemed the code', telegram.sent.at(-1));
+  assert((await redisVault.redis.get('cshell:bot:chat-user:7003')) === null, 'wrong private chat was bound');
+  const sentBeforeGroup = telegram.sent.length;
+  await bot.handleUpdate({ message: { chat: { id: -7001, type: 'group' }, text: `/start ${attackerIssued.code}` } });
+  assert(telegram.sent.length === sentBeforeGroup, 'group messages must be ignored');
+  await bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: `/start ${attackerIssued.code}` } });
   assert(telegram.sent.at(-1)?.text === 'Account linked. Use /account to view your account details.', 'binding confirmation not sent', telegram.sent.at(-1));
 
   // The attacker-submitted id 999999 must never have been trusted: the bound session is A's real id.
-  const boundId = await redisVault.redis.get(`cshell:bot:chat-user:7001`);
+  const boundId = await redisVault.redis.get(`cshell:bot:chat-user:${chatA}`);
   assert(String(boundId) === String(users[0].userId), `chat bound to wrong user id (${boundId})`, users.map(u => u.userId));
   record('binding-contract', { boundUserId: Number(boundId), attackerIdRejected: true });
 
-  const relayB = await relay(users[1], { token: users[1].accessToken });
+  const relayB = await relay(users[1], { token: users[1].accessToken, telegramChatId: chatB });
   const relayBText = await relayB.text();
   assert(relayB.status === 201, `relay for user B expected 201, got ${relayB.status}`, relayBText);
   const issuedB = JSON.parse(relayBText);
-  await bot.handleUpdate({ message: { chat: { id: 7002 }, text: `/start ${issuedB.code}` } });
+  await bot.handleUpdate({ message: { chat: { id: Number(chatB), type: 'private' }, text: `/start ${issuedB.code}` } });
 
-  await bot.handleUpdate({ message: { chat: { id: 7001 }, text: '/account' } });
-  await bot.handleUpdate({ message: { chat: { id: 7002 }, text: '/account' } });
+  await bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: '/account' } });
+  await bot.handleUpdate({ message: { chat: { id: Number(chatB), type: 'private' }, text: '/account' } });
   const lastA = telegram.sent.at(-2)?.text ?? '';
   const lastB = telegram.sent.at(-1)?.text ?? '';
   assert(lastA.includes(`Email: ${users[0].email}`) && !lastA.includes(users[1].email), `chat 7001 did not see only its own profile: ${sanitize(lastA)}`);
@@ -313,8 +320,12 @@ try {
 
   // 8. Expire user A's access token in the vault, then hammer /account concurrently:
   // exactly one real upstream refresh must rotate tokens and keep the binding alive.
-  const core = createCore({ redis: redisVault.redis, encryptionKey: Buffer.from(encryptionKey, 'base64') });
-  const sessionEncrypted = await redisVault.redis.get(`cshell:bot:session:${users[0].userId}`);
+  const sessionKeys = [
+    `cshell:bot:session:${users[0].userId}`,
+    `cshell:bot:user-chat:${users[0].userId}`,
+    `cshell:bot:chat-user:${chatA}`,
+  ];
+  const sessionEncrypted = await redisVault.redis.get(sessionKeys[0]);
   assert(sessionEncrypted, 'session ciphertext missing from vault');
   const vaultKey = Buffer.from(encryptionKey, 'base64');
   const packed = Buffer.from(sessionEncrypted, 'base64url');
@@ -326,40 +337,44 @@ try {
   const cipher = createCipheriv('aes-256-gcm', vaultKey, iv);
   const ciphertext = Buffer.concat([cipher.update(JSON.stringify(session)), cipher.final()]);
   const reEncrypted = Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url');
-  // Preserve the remaining absolute TTL: writing without EX would turn the key
-  // persistent and the CAS rotation would (correctly) refuse it.
-  const remainingTtl = await redisVault.redis.ttl(`cshell:bot:session:${users[0].userId}`);
-  assert(remainingTtl > 0, `session key has no remaining TTL (${remainingTtl})`);
-  await redisVault.redis.set(`cshell:bot:session:${users[0].userId}`, reEncrypted, 'EX', remainingTtl);
+  // Preserve the exact shared absolute expiry; token rotation must never extend it.
+  const absoluteExpiry = await redisVault.redis.pexpiretime(sessionKeys[0]);
+  assert(absoluteExpiry > Date.now(), `session key has no absolute expiry (${absoluteExpiry})`);
+  const initialExpiries = await Promise.all(sessionKeys.map(key => redisVault.redis.pexpiretime(key)));
+  assert(initialExpiries.every(expiry => expiry === absoluteExpiry), 'session and chat mappings do not share one absolute expiry', initialExpiries);
+  await redisVault.redis.set(sessionKeys[0], reEncrypted, 'PXAT', absoluteExpiry);
 
   const repliesA = telegram.sent.length;
   await Promise.all([
-    bot.handleUpdate({ message: { chat: { id: 7001 }, text: '/account' } }),
-    bot.handleUpdate({ message: { chat: { id: 7001 }, text: '/account' } }),
-    bot.handleUpdate({ message: { chat: { id: 7001 }, text: '/account' } }),
+    bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: '/account' } }),
+    bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: '/account' } }),
+    bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: '/account' } }),
   ]);
   const refreshReplies = telegram.sent.slice(repliesA);
   assert(refreshReplies.length === 3, `expected three /account replies, got ${refreshReplies.length}`);
   assert(refreshReplies.every(reply => reply.text.includes(`Email: ${users[0].email}`)), 'concurrent refresh lost the account identity', { replies: refreshReplies.map(r => r.text), sub2apiCalls });
-  const stillBound = await redisVault.redis.get(`cshell:bot:chat-user:7001`);
+  const stillBound = await redisVault.redis.get(`cshell:bot:chat-user:${chatA}`);
   assert(String(stillBound) === String(users[0].userId), 'concurrent refresh unbound the chat');
+  const rotatedExpiries = await Promise.all(sessionKeys.map(key => redisVault.redis.pexpiretime(key)));
+  assert(rotatedExpiries.every(expiry => expiry === absoluteExpiry), 'concurrent token refresh extended the shared absolute expiry', rotatedExpiries);
   record('refresh-under-concurrency', { replies: refreshReplies.length, bindingKept: true });
 
-  // 9. Absolute TTL: force the 72h expiry and verify atomic cleanup.
-  await redisVault.redis.expire(`cshell:bot:session:${users[0].userId}`, 1);
+  // 9. Shared absolute TTL: force expiry and verify the session and both mappings disappear.
+  const forcedExpiry = Date.now() + 1000;
+  await Promise.all(sessionKeys.map(key => redisVault.redis.pexpireat(key, forcedExpiry)));
   await new Promise(r => setTimeout(r, 1300));
-  await bot.handleUpdate({ message: { chat: { id: 7001 }, text: '/account' } });
+  await bot.handleUpdate({ message: { chat: { id: Number(chatA), type: 'private' }, text: '/account' } });
   const expiredReply = telegram.sent.at(-1)?.text ?? '';
   assert(expiredReply.startsWith('Authorization expired'), 'expired session did not produce the reauthorization message', expiredReply);
-  const leftoverKeys = await redisVault.redis.exists(`cshell:bot:session:${users[0].userId}`, `cshell:bot:user-chat:${users[0].userId}`, `cshell:bot:chat-user:7001`);
+  const leftoverKeys = await redisVault.redis.exists(...sessionKeys);
   assert(leftoverKeys === 0, `expired session left ${leftoverKeys} stale vault keys`);
   record('absolute-ttl-expiry', { leftoverKeys: 0 });
 
   // 10. Unbind user B and verify vault cleanup.
-  await bot.handleUpdate({ message: { chat: { id: 7002 }, text: '/unbind' } });
-  const bLeftover = await redisVault.redis.exists(`cshell:bot:session:${users[1].userId}`, `cshell:bot:user-chat:${users[1].userId}`, `cshell:bot:chat-user:7002`);
+  await bot.handleUpdate({ message: { chat: { id: Number(chatB), type: 'private' }, text: '/unbind' } });
+  const bLeftover = await redisVault.redis.exists(`cshell:bot:session:${users[1].userId}`, `cshell:bot:user-chat:${users[1].userId}`, `cshell:bot:chat-user:${chatB}`);
   assert(bLeftover === 0, `unbind left ${bLeftover} stale vault keys for user B`);
-  await bot.handleUpdate({ message: { chat: { id: 7002 }, text: '/account' } });
+  await bot.handleUpdate({ message: { chat: { id: Number(chatB), type: 'private' }, text: '/account' } });
   assert((telegram.sent.at(-1)?.text ?? '').startsWith('Authorization expired'), 'unbound chat still resolved a session');
   record('unbind-cleanup', { leftoverKeys: 0 });
 } catch (error) {

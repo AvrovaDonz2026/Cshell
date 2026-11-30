@@ -157,13 +157,20 @@ async fn bot_route(app: &App, request: Request) -> Response<Body> {
     let Ok(browser_body) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let (Some(email), Some(password)) = (
+    let (Some(email), Some(password), Some(telegram_chat_id)) = (
         browser_body.get("email").and_then(|v| v.as_str()),
         browser_body.get("password").and_then(|v| v.as_str()),
+        browser_body
+            .get("telegram_chat_id")
+            .and_then(|v| v.as_str()),
     ) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    if email.len() > 320 || password.is_empty() || password.len() > 1024 {
+    if email.len() > 320
+        || password.is_empty()
+        || password.len() > 1024
+        || !valid_telegram_chat_id(telegram_chat_id)
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let Some(auth) = authorization
@@ -221,9 +228,7 @@ async fn bot_route(app: &App, request: Request) -> Response<Body> {
     if !verified_email.eq_ignore_ascii_case(email) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let body =
-        serde_json::json!({"sub2api_user_id": id, "email": verified_email, "password": password})
-            .to_string();
+    let body = serde_json::json!({"sub2api_user_id": id, "email": verified_email, "password": password, "telegram_chat_id": telegram_chat_id}).to_string();
     let path = "/v1/bindings/code";
     let uri = match Uri::builder()
         .scheme(bot_origin.scheme.clone())
@@ -256,6 +261,12 @@ async fn bot_route(app: &App, request: Request) -> Response<Body> {
         }
         Err(_) => bad_gateway(),
     }
+}
+
+fn valid_telegram_chat_id(value: &str) -> bool {
+    (1..=16).contains(&value.len())
+        && !value.starts_with('0')
+        && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn upstream_uri(app: &App, path_and_query: &str) -> Result<Uri, axum::http::Error> {

@@ -3,7 +3,7 @@
 //
 // Commands:
 //   all                 static checks + image + backends + bot (default)
-//   static              Rust/Web/license/harness/proxy-smoke checks
+//   static              Bot real-Redis tests + Rust/Web/license/harness/proxy-smoke checks
 //   image               container image build + release contents check
 //   backends            real Sub2API integration + browser for selected modes
 //   bot                 Bot end-to-end contract (real upstream, simulated Telegram)
@@ -78,10 +78,57 @@ function run(name, commandName, commandArgs, options = {}) {
   if (proc.status !== 0) throw new Error(`${name} failed (exit ${proc.status})`);
   return proc;
 }
+let botTestRedisContainer = null;
+
+function stopBotTestRedis() {
+  if (!botTestRedisContainer) return;
+  spawnSync(engine, ['rm', '--force', botTestRedisContainer], { stdio: 'ignore' });
+  botTestRedisContainer = null;
+}
+
+process.once('exit', stopBotTestRedis);
+
+async function startBotTestRedis() {
+  const name = `cshell-bote2e-ci-redis-${randomBytes(4).toString('hex')}`;
+  const password = randomBytes(24).toString('base64url');
+  botTestRedisContainer = name;
+  const started = spawnSync(engine, [
+    'run', '--detach', '--name', name, '--publish', '127.0.0.1::6379',
+    'docker.io/library/redis:7-alpine',
+    'redis-server', '--save', '', '--appendonly', 'no', '--requirepass', password,
+  ], { encoding: 'utf8' });
+  if (started.status !== 0) throw new Error(`disposable Bot test Redis failed to start (exit ${started.status})`);
+
+  const published = spawnSync(engine, ['port', name, '6379/tcp'], { encoding: 'utf8' });
+  const address = (published.stdout || '').trim().split(/\r?\n/).at(-1);
+  const match = address?.match(/^127\.0\.0\.1:(\d+)$/);
+  if (published.status !== 0 || !match) throw new Error('disposable Bot test Redis did not publish a loopback port');
+
+  let ready = false;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const probe = spawnSync(engine, ['exec', name, 'redis-cli', '--no-auth-warning', '-a', password, 'PING'], { encoding: 'utf8', timeout: 2_000 });
+    if (probe.status === 0 && probe.stdout.trim() === 'PONG') { ready = true; break; }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (!ready) throw new Error('disposable Bot test Redis did not answer PING');
+  return `redis://:${encodeURIComponent(password)}@127.0.0.1:${match[1]}/0`;
+}
+
+async function runBotRedisTests() {
+  const phase = 'bot-real-redis-tests';
+  if (onlyChecks && !onlyChecks.includes(phase)) return;
+  const env = { ...process.env, CONTAINER_ENGINE: engine };
+  try {
+    if (!env.BOT_TEST_REDIS_URL) env.BOT_TEST_REDIS_URL = await startBotTestRedis();
+    run(phase, 'npm', ['--prefix', 'bot', 'test'], { env });
+  } finally {
+    stopBotTestRedis();
+  }
+}
 
 try {
   if (command === 'all' || command === 'static') {
-    run('bot-real-redis-tests', 'npm', ['--prefix', 'bot', 'test'], { env: { ...process.env, CONTAINER_ENGINE: engine } });
+    await runBotRedisTests();
     run('rust-license-gate', 'node', ['scripts/release-licenses.mjs', 'rust']);
     run('rust-fmt', 'cargo', ['fmt', '--all', '--', '--check']);
     run('rust-tests', 'cargo', ['test', '--locked']);
@@ -170,6 +217,7 @@ try {
   result.error = sanitize(error.message);
   process.exitCode = 1;
 } finally {
+  stopBotTestRedis();
   result.phases = phases;
   result.finishedAt = new Date().toISOString();
   await writeFile(path.join(reportDir, 'report.json'), `${JSON.stringify(sanitize(result), null, 2)}\n`);

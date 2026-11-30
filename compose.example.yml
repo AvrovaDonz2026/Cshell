@@ -7,10 +7,13 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    env_file:
-      - .env
     environment:
       SUB2API_UPSTREAM: ${SUB2API_UPSTREAM:?Set SUB2API_UPSTREAM in .env}
+      CSHELL_PUBLIC_URL:
+      CSHELL_LISTEN: ${CSHELL_LISTEN:-0.0.0.0:8080}
+      CSHELL_STATIC_DIR: ${CSHELL_STATIC_DIR:-/app/web/dist}
+      CSHELL_CONNECT_TIMEOUT_SECS: ${CSHELL_CONNECT_TIMEOUT_SECS:-5}
+      CSHELL_TRUSTED_PROXY_CIDRS: ${CSHELL_TRUSTED_PROXY_CIDRS:-}
       CSHELL_BOT_API_URL: http://telegram-bot:8090
       CSHELL_BOT_INTERNAL_TOKEN: ${BOT_INTERNAL_AUTH_TOKEN:?Set BOT_INTERNAL_AUTH_TOKEN in .env}
       CSHELL_BOT_ALLOW_PRIVATE_HTTP: "true"
@@ -24,6 +27,7 @@ services:
 
   bot-redis:
     image: redis:7-alpine
+    user: redis
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -34,8 +38,7 @@ services:
     volumes:
       - bot-redis-data:/data
     networks:
-      - bot-private
-      - upstream
+      - bot-vault
     healthcheck:
       test: ["CMD-SHELL", "redis-cli -a \"$$BOT_REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
@@ -53,13 +56,17 @@ services:
       BOT_INTERNAL_AUTH_TOKEN: ${BOT_INTERNAL_AUTH_TOKEN:?Set BOT_INTERNAL_AUTH_TOKEN in .env}
       BOT_TOKEN_ENCRYPTION_KEY: ${BOT_TOKEN_ENCRYPTION_KEY:?Set BOT_TOKEN_ENCRYPTION_KEY in .env}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
+      BOT_CODE_TTL_SECONDS: ${BOT_CODE_TTL_SECONDS:-600}
       SUB2API_API_BASE_URL: ${SUB2API_UPSTREAM:?Set SUB2API_UPSTREAM in .env}
     depends_on:
       bot-redis:
         condition: service_healthy
     expose: ["8090"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - bot-private
+      - bot-vault
       - upstream
 
 volumes:
@@ -73,5 +80,7 @@ networks:
     name: ${CSHELL_NETWORK:-cshell_default}
     external: ${CSHELL_NETWORK_EXTERNAL:-false}
   bot-private:
+    internal: true
+  bot-vault:
     internal: true
 

@@ -1,13 +1,14 @@
 use axum::{
     Router,
-    body::to_bytes,
-    extract::Request,
-    http::{StatusCode, header},
+    body::{Body, to_bytes},
+    extract::{Request, State},
+    http::{Response, StatusCode, header},
     routing::any,
 };
 use cshell::{Config, router};
-use std::{net::SocketAddr, time::Duration};
-use tokio::{net::TcpListener, task::JoinHandle};
+use serde_json::{Value, json};
+use std::{net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::Mutex, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 async fn proxy(upstream: SocketAddr, dir: &str) -> (String, JoinHandle<()>) {
@@ -30,6 +31,153 @@ async fn proxy(upstream: SocketAddr, dir: &str) -> (String, JoinHandle<()>) {
         .unwrap();
     });
     (url, task)
+}
+type RelayCalls = Arc<Mutex<Vec<(String, Option<String>, Value)>>>;
+
+async fn contract_backend(State(calls): State<RelayCalls>, request: Request) -> Response<Body> {
+    let (parts, body) = request.into_parts();
+    let path = parts.uri.path().to_owned();
+    let authorization = parts
+        .headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let bytes = to_bytes(body, 4096).await.unwrap();
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    calls
+        .lock()
+        .await
+        .push((path.clone(), authorization.clone(), body));
+    let (status, payload) = match path.as_str() {
+        "/api/v1/user/profile" if authorization.as_deref() == Some("Bearer browser-session") => (
+            StatusCode::OK,
+            json!({"code": 0, "data": {"id": 77, "email": "verified@example.test"}}).to_string(),
+        ),
+        "/api/v1/user/profile" => (StatusCode::UNAUTHORIZED, "{}".to_owned()),
+        "/v1/bindings/code"
+            if authorization.as_deref() == Some("Bearer internal-relay-token-01234567890") =>
+        {
+            (
+                StatusCode::CREATED,
+                json!({"code": "012345", "expires_in": 600}).to_string(),
+            )
+        }
+        "/v1/bindings/code" => (StatusCode::UNAUTHORIZED, "{}".to_owned()),
+        _ => (StatusCode::NOT_FOUND, "{}".to_owned()),
+    };
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn bot_relay_validates_chat_id_and_forwards_only_verified_identity() {
+    let calls: RelayCalls = Arc::default();
+    let backend = Router::new()
+        .fallback(any(contract_backend))
+        .with_state(calls.clone());
+    let backend_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let backend_addr = backend_listener.local_addr().unwrap();
+    let backend_task =
+        tokio::spawn(async move { axum::serve(backend_listener, backend).await.unwrap() });
+
+    let directory = tempfile::tempdir().unwrap();
+    let static_dir = directory.path().to_str().unwrap().to_owned();
+    let internal_token = "internal-relay-token-01234567890";
+    let config = Config::from_lookup(|key| match key {
+        "SUB2API_UPSTREAM" => Some(format!("http://{backend_addr}")),
+        "CSHELL_STATIC_DIR" => Some(static_dir.clone()),
+        "CSHELL_CONNECT_TIMEOUT_SECS" => Some("1".into()),
+        "CSHELL_BOT_API_URL" => Some(format!("http://{backend_addr}")),
+        "CSHELL_BOT_ALLOW_PRIVATE_HTTP" => Some("true".into()),
+        "CSHELL_BOT_INTERNAL_TOKEN" => Some(internal_token.into()),
+        _ => None,
+    })
+    .unwrap();
+    let cshell_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cshell_url = format!("http://{}", cshell_listener.local_addr().unwrap());
+    let cshell_task = tokio::spawn(async move {
+        axum::serve(
+            cshell_listener,
+            router(config, CancellationToken::new())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::new();
+    for chat_id in ["0", "0123", "12345678901234567", "-1"] {
+        let invalid = client.post(format!("{cshell_url}/bot/v1/bindings/code"))
+            .bearer_auth("browser-session")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"email":"verified@example.test", "password":"one-time", "telegram_chat_id":chat_id}).to_string())
+            .send().await.unwrap();
+        assert_eq!(
+            invalid.status(),
+            StatusCode::BAD_REQUEST,
+            "accepted invalid Telegram chat id {chat_id}"
+        );
+    }
+    assert!(
+        calls.lock().await.is_empty(),
+        "invalid chat ids must not reach upstream or Bot"
+    );
+    let unauthenticated = client.post(format!("{cshell_url}/bot/v1/bindings/code"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"email":"verified@example.test", "password":"one-time", "telegram_chat_id":"123456"}).to_string())
+        .send().await.unwrap();
+    assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        calls.lock().await.is_empty(),
+        "unauthenticated relay must not reach the backend"
+    );
+
+    let mismatch = client.post(format!("{cshell_url}/bot/v1/bindings/code"))
+        .bearer_auth("browser-session")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"email":"attacker@example.test", "password":"one-time", "telegram_chat_id":"123456"}).to_string())
+        .send().await.unwrap();
+    assert_eq!(mismatch.status(), StatusCode::FORBIDDEN);
+    let mut seen = calls.lock().await;
+    assert_eq!(seen.len(), 1, "mismatched email must not reach Bot relay");
+    assert_eq!(seen[0].0, "/api/v1/user/profile");
+    assert_eq!(seen[0].1.as_deref(), Some("Bearer browser-session"));
+    seen.clear();
+    drop(seen);
+
+    let response = client.post(format!("{cshell_url}/bot/v1/bindings/code"))
+        .bearer_auth("browser-session")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(json!({"email":"verified@example.test", "password":"one-time", "telegram_chat_id":"123456", "sub2api_user_id":999999}).to_string())
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let payload: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+    assert_eq!(payload, json!({"code":"012345", "expires_in":600}));
+
+    let calls = calls.lock().await;
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "/api/v1/user/profile");
+    assert_eq!(calls[0].1.as_deref(), Some("Bearer browser-session"));
+    assert_eq!(calls[1].0, "/v1/bindings/code");
+    assert_eq!(
+        calls[1].1.as_deref(),
+        Some("Bearer internal-relay-token-01234567890")
+    );
+    assert_ne!(calls[1].1.as_deref(), Some("Bearer browser-session"));
+    assert_eq!(
+        calls[1].2,
+        json!({
+            "sub2api_user_id": 77,
+            "email": "verified@example.test",
+            "password": "one-time",
+            "telegram_chat_id": "123456"
+        })
+    );
+    cshell_task.abort();
+    backend_task.abort();
 }
 
 #[tokio::test]

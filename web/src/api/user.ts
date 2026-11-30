@@ -1,4 +1,4 @@
-import { apiRequest } from './client'
+import { apiRequest, rootApiRequest } from './client'
 import type { User } from './types'
 
 export function fetchProfile(): Promise<User> {
@@ -27,6 +27,13 @@ export interface TelegramBindingCode {
   expires_in: number
 }
 
-export function createTelegramBindingCode(input: { email: string; password: string }): Promise<TelegramBindingCode> {
-  return apiRequest<TelegramBindingCode>('/bot/v1/bindings/code', { method: 'POST', body: input })
+export function createTelegramBindingCode(input: {
+  telegram_chat_id: string
+  email: string
+  password: string
+}): Promise<TelegramBindingCode> {
+  return rootApiRequest<TelegramBindingCode>('/bot/v1/bindings/code', {
+    method: 'POST',
+    body: input,
+  })
 }

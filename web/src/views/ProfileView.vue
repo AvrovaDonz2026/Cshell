@@ -21,13 +21,14 @@ const changingPassword = ref(false)
 const error = ref('')
 const message = ref('')
 const telegramCode = ref('')
+const telegramChatId = ref('')
 const telegramPassword = ref('')
 
 const telegramCodeExpires = ref(0)
 const creatingTelegramCode = ref(false)
 const telegramError = ref('')
 const telegramMessage = ref('')
-const telegramBound = ref(false)
+const telegramChatIdValid = computed(() => /^[1-9][0-9]{0,15}$/.test(telegramChatId.value))
 
 async function load(): Promise<void> {
   loading.value = true
@@ -46,15 +47,19 @@ async function load(): Promise<void> {
 }
 
 async function onCreateTelegramCode(): Promise<void> {
+  if (!profile.value || !telegramChatIdValid.value || !telegramPassword.value || creatingTelegramCode.value) return
   creatingTelegramCode.value = true
   telegramError.value = ''
   telegramMessage.value = ''
   telegramCode.value = ''
   try {
-    if (!profile.value) return
     const password = telegramPassword.value
     telegramPassword.value = ''
-    const result = await createTelegramBindingCode({ email: profile.value.email, password })
+    const result = await createTelegramBindingCode({
+      telegram_chat_id: telegramChatId.value,
+      email: profile.value.email,
+      password,
+    })
     telegramCode.value = result.code
     telegramCodeExpires.value = result.expires_in
     telegramMessage.value = t('profile.telegramCodeReady')
@@ -66,6 +71,7 @@ async function onCreateTelegramCode(): Promise<void> {
 }
 
 async function onCopyTelegramCode(): Promise<void> {
+  telegramError.value = ''
   try {
     await navigator.clipboard.writeText(telegramCode.value)
     telegramMessage.value = t('profile.telegramCopied')
@@ -171,32 +177,48 @@ onMounted(() => {
           </div>
         </form>
 
-        <section class="panel" aria-labelledby="telegram-binding-title">
+        <form class="panel" aria-labelledby="telegram-binding-title" @submit.prevent="onCreateTelegramCode">
           <div class="panel__head">
             <h2 id="telegram-binding-title" class="panel__title">{{ t('profile.telegramTitle') }}</h2>
-            <p class="panel__caption">{{ t('profile.telegramCaption') }}</p>
+            <p id="telegram-binding-caption" class="panel__caption">{{ t('profile.telegramCaption') }}</p>
           </div>
-          <p class="panel__caption">{{ telegramBound ? t('profile.telegramBound') : t('profile.telegramNotBound') }}</p>
 
-          <label v-if="!telegramCode" class="field">
-            <span class="field__label">{{ t('profile.telegramPasswordLabel') }}</span>
-            <Input v-model="telegramPassword" type="password" autocomplete="current-password" required />
+          <label class="field">
+            <span class="field__label">{{ t('profile.telegramChatIdLabel') }}</span>
+            <Input
+              id="telegram-chat-id"
+              v-model="telegramChatId"
+              inputmode="numeric"
+              pattern="[1-9][0-9]{0,15}"
+              maxlength="16"
+              autocomplete="off"
+              aria-describedby="telegram-binding-caption"
+              :disabled="creatingTelegramCode"
+              required
+            />
           </label>
-          <label v-if="!telegramCode" class="field">
+          <label class="field">
             <span class="field__label">{{ t('profile.telegramPasswordLabel') }}</span>
-            <Input v-model="telegramPassword" type="password" autocomplete="current-password" required />
+            <Input
+              id="telegram-password"
+              v-model="telegramPassword"
+              type="password"
+              autocomplete="current-password"
+              :disabled="creatingTelegramCode"
+              required
+            />
           </label>
           <div v-if="telegramCode" class="telegram-code" role="status">{{ telegramCode }}</div>
           <p v-if="telegramCode" class="panel__caption">{{ t('profile.telegramCodeExpires', { seconds: telegramCodeExpires }) }}</p>
           <p v-if="telegramError" class="error" role="alert">{{ telegramError }}</p>
           <p v-if="telegramMessage" class="ok" role="status">{{ telegramMessage }}</p>
           <div class="panel__actions">
-            <Button type="button" :disabled="creatingTelegramCode || !telegramPassword" @click="onCreateTelegramCode">
+            <Button type="submit" :disabled="creatingTelegramCode || !telegramChatIdValid || !telegramPassword">
               {{ creatingTelegramCode ? t('common.loading') : t('profile.telegramGenerate') }}
             </Button>
             <Button v-if="telegramCode" type="button" variant="secondary" @click="onCopyTelegramCode">{{ t('keys.copy') }}</Button>
           </div>
-        </section>
+        </form>
 
         <form class="panel" @submit.prevent="onChangePassword">
           <div class="panel__head">
@@ -308,6 +330,8 @@ onMounted(() => {
 
 .panel__actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   justify-content: flex-end;
 }
 

@@ -188,7 +188,8 @@ rust ─┬─> proxy-smoke ─┐
 web ──┤                │
       ├─> sub2api-integration [baseline-source, latest-image] ──┤
       └─> sub2api-browser     [baseline-source, latest-image] ──┘
-harness-tests ─────────────────────────────────────────────────┘
+harness-tests ─────────────────────────────────────────────────┤
+bot-tests ─────────────────────────────────────────────────────┘
 ```
 
 `rust` 上传 `target/debug/cshell`，`web` 上传 `web/dist`；两个真实后端 job 下载后用同一二进制、
