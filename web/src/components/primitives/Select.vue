@@ -176,18 +176,17 @@ watch(open, async (isOpen) => {
 
 .cshell-select__trigger {
   width: 100%;
-  height: var(--cshell-control-height, 44px);
-  padding: 0 var(--cshell-space-3, 0.75rem);
-  text-align: left;
-  border-radius: var(--cshell-radius-control, 10px);
-  border: 1px solid var(--cshell-border, #d9cbb8);
-  background: var(--cshell-surface, #fff9f0);
-  color: var(--cshell-text, #2c241c);
+  min-height: var(--cshell-control-height, 44px);
+  padding: 0.45rem var(--cshell-space-3, 0.75rem);
+  text-align: start;
+  border-radius: 0;
+  border: 1px solid var(--cshell-control-border, #918877);
+  background-color: var(--cshell-surface, #f8f6ef);
+  color: var(--cshell-text, #15140f);
   cursor: pointer;
-  font-size: var(--cshell-type-body, 0.9375rem);
+  font-size: var(--cshell-type-body, 0.9rem);
   line-height: 1.25;
 }
-
 </style>
 
 <style>
@@ -201,11 +200,11 @@ body.cshell-user-portals .cshell-select__list,
   margin: 0;
   padding: 0.35rem;
   list-style: none;
-  border-radius: var(--cshell-radius-panel, 16px);
-  border: 1px solid var(--cshell-border, #d9cbb8);
-  background: var(--cshell-surface, #fff9f0);
-  color: var(--cshell-text, #2c241c);
-  box-shadow: var(--cshell-shadow, 0 12px 32px rgba(44, 36, 28, 0.08));
+  border: 1px solid var(--cshell-border-strong, #c4bba6);
+  border-block-start: 2px solid var(--cshell-rule-strong, #15140f);
+  background-color: var(--cshell-surface, #f8f6ef);
+  color: var(--cshell-text, #15140f);
+  box-shadow: var(--cshell-shadow);
 }
 
 .cshell-select__option {
@@ -213,12 +212,12 @@ body.cshell-user-portals .cshell-select__list,
   display: flex;
   align-items: center;
   padding: 0 var(--cshell-space-3, 0.75rem);
-  border-radius: var(--cshell-radius-badge, 6px);
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
 .cshell-select__option:hover,
 .cshell-select__option[aria-selected='true'] {
-  background: var(--cshell-accent-soft, rgba(169, 94, 69, 0.14));
+  background-color: var(--cshell-accent-soft, rgb(194 102 60 / 11%));
 }
 </style>

@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { fetchProfile, updatePassword, updateProfile } from '@/api/user'
 import type { User } from '@/api/types'
 import { ApiError } from '@/api/types'
+import EmptyState from '@/components/EmptyState.vue'
+import PanelCard from '@/components/PanelCard.vue'
 import Button from '@/components/primitives/Button.vue'
 import Input from '@/components/primitives/Input.vue'
 import { useAuthStore } from '@/stores/auth'
@@ -98,49 +100,45 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <header class="page__head">
-      <div class="page__head-text">
+  <div class="workspace-page">
+    <header class="workspace-page__head">
+      <div class="workspace-page__head-text">
         <h1>{{ t('pages.profile') }}</h1>
-        <p class="page__subtitle">{{ t('profile.subtitle') }}</p>
+        <p class="workspace-page__subtitle">{{ t('profile.subtitle') }}</p>
       </div>
     </header>
 
-    <p v-if="loading" role="status" class="state">
-      {{ t('common.loading') }}
-    </p>
-    <p v-else-if="error" class="error" role="alert">
-      {{ error }}
-    </p>
-    <p v-if="message" class="ok" role="status">
-      {{ message }}
-    </p>
+    <EmptyState v-if="loading">{{ t('common.loading') }}</EmptyState>
+    <EmptyState v-else-if="error" tone="danger">{{ error }}</EmptyState>
+    <p v-if="message" class="profile-success" role="status">{{ message }}</p>
 
     <div v-if="profile" class="layout">
       <div class="forms">
-        <form class="panel" @submit.prevent="onSaveUsername">
-          <div class="panel__head">
-            <h2 class="panel__title">{{ t('profile.updateUsername') }}</h2>
-            <p class="panel__caption">{{ t('profile.updateUsernameCaption') }}</p>
-          </div>
+        <PanelCard
+          as="form"
+          :title="t('profile.updateUsername')"
+          :description="t('profile.updateUsernameCaption')"
+          @submit.prevent="onSaveUsername"
+        >
           <label class="field">
-            <span class="field__label">{{ t('profile.username') }}</span>
+            <span class="caption">{{ t('profile.username') }}</span>
             <Input v-model="username" autocomplete="username" required />
           </label>
-          <div class="panel__actions">
+          <div class="form-actions">
             <Button type="submit" :disabled="saving">
               {{ t('common.save') }}
             </Button>
           </div>
-        </form>
+        </PanelCard>
 
-        <form class="panel" @submit.prevent="onChangePassword">
-          <div class="panel__head">
-            <h2 class="panel__title">{{ t('profile.changePassword') }}</h2>
-            <p class="panel__caption">{{ t('profile.changePasswordCaption') }}</p>
-          </div>
+        <PanelCard
+          as="form"
+          :title="t('profile.changePassword')"
+          :description="t('profile.changePasswordCaption')"
+          @submit.prevent="onChangePassword"
+        >
           <label class="field">
-            <span class="field__label">{{ t('profile.oldPassword') }}</span>
+            <span class="caption">{{ t('profile.oldPassword') }}</span>
             <Input
               v-model="oldPassword"
               type="password"
@@ -149,7 +147,7 @@ onMounted(() => {
             />
           </label>
           <label class="field">
-            <span class="field__label">{{ t('profile.newPassword') }}</span>
+            <span class="caption">{{ t('profile.newPassword') }}</span>
             <Input
               v-model="newPassword"
               type="password"
@@ -157,172 +155,74 @@ onMounted(() => {
               required
             />
           </label>
-          <div class="panel__actions">
+          <div class="form-actions">
             <Button type="submit" :disabled="changingPassword">
               {{ t('common.save') }}
             </Button>
           </div>
-        </form>
+        </PanelCard>
       </div>
 
-      <aside class="rail" :aria-labelledby="'profile-facts-title'">
-        <h2 id="profile-facts-title" class="panel__title">
-          {{ t('profile.detailsTitle') }}
-        </h2>
-        <dl class="facts">
-          <div v-for="fact in facts" :key="fact.label" class="fact">
-            <dt class="fact__label">{{ fact.label }}</dt>
-            <dd class="fact__value">{{ fact.value }}</dd>
-          </div>
-        </dl>
+      <aside class="rail" aria-labelledby="profile-facts-title">
+        <PanelCard as="div" title-id="profile-facts-title" :title="t('profile.detailsTitle')">
+          <dl class="facts">
+            <div v-for="fact in facts" :key="fact.label" class="fact">
+              <dt class="rubric">{{ fact.label }}</dt>
+              <dd class="fact__value">{{ fact.value }}</dd>
+            </div>
+          </dl>
+        </PanelCard>
       </aside>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page {
-  display: grid;
-  gap: var(--cshell-page-gap);
-  min-width: 0;
-}
-
-.page__head-text {
-  display: grid;
-  gap: 0.3rem;
-}
-
-.page h1 {
-  margin: 0;
-  font-size: var(--cshell-type-page);
-  letter-spacing: -0.01em;
-}
-
-.page__subtitle {
-  margin: 0;
-  font-size: var(--cshell-type-body);
-  color: var(--cshell-text-muted);
-}
-
-.layout {
-  display: grid;
-  gap: 1rem;
-  min-width: 0;
-}
-
+.layout,
 .forms {
   display: grid;
-  gap: 1rem;
+  gap: var(--cshell-space-4);
   min-width: 0;
-}
-
-.panel {
-  display: grid;
-  gap: 0.85rem;
-  padding: var(--cshell-panel-padding);
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  min-width: 0;
-}
-
-.panel__head {
-  display: grid;
-  gap: 0.15rem;
-}
-
-.panel__title {
-  margin: 0;
-  font-size: var(--cshell-type-section);
-}
-
-.panel__caption {
-  margin: 0;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
-}
-
-.panel__actions {
-  display: flex;
-  justify-content: flex-end;
 }
 
 .field {
   display: grid;
-  gap: 0.3rem;
-}
-
-.field__label {
-  font-size: 0.8rem;
-  color: var(--cshell-text-muted);
-}
-
-.rail {
-  display: grid;
-  gap: 0.85rem;
-  padding: var(--cshell-panel-padding);
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
-  align-content: start;
+  gap: var(--cshell-space-1);
   min-width: 0;
+}
+
+.form-actions {
+  justify-self: end;
 }
 
 .facts {
   display: grid;
-  gap: 0.7rem;
+  gap: var(--cshell-space-3);
   margin: 0;
 }
 
 .fact {
   display: grid;
-  gap: 0.1rem;
-  padding-bottom: 0.6rem;
-  border-bottom: 1px solid var(--cshell-border);
+  gap: var(--cshell-space-1);
 }
 
-.fact:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.fact__label {
-  font-size: 0.75rem;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--cshell-text-muted);
+.fact + .fact {
+  padding-block-start: var(--cshell-space-3);
+  border-block-start: 1px solid var(--cshell-border);
 }
 
 .fact__value {
   margin: 0;
-  font-size: 0.9rem;
   overflow-wrap: anywhere;
 }
 
-.state {
+.profile-success {
   margin: 0;
-  color: var(--cshell-text-muted);
-}
-
-.error {
-  margin: 0;
-  color: var(--cshell-danger);
-}
-
-.ok {
-  margin: 0;
-  color: var(--cshell-accent);
+  color: var(--cshell-moss);
 }
 
 @media (min-width: 1024px) {
-  .layout {
-    grid-template-columns: minmax(0, 1fr) 20rem;
-    align-items: start;
-  }
-
-  .rail {
-    position: sticky;
-    top: 5rem;
-  }
+  .layout { grid-template-columns: minmax(0, 1fr) 20rem; align-items: start; }
+  .rail { position: sticky; top: 5rem; }
 }
 </style>

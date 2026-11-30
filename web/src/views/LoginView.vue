@@ -66,8 +66,8 @@ async function onSubmit(): Promise<void> {
 <template>
   <AuthSplit>
     <form class="auth-form" @submit.prevent="onSubmit">
-      <h1 class="auth-form__title">{{ t('auth.loginTitle') }}</h1>
-      <p class="auth-form__caption">{{ t('auth.loginCaption') }}</p>
+      <h1 class="auth-title">{{ t('auth.loginTitle') }}</h1>
+      <p class="auth-caption">{{ t('auth.loginCaption') }}</p>
 
       <p
         v-if="registrationDisabledNotice"
@@ -88,12 +88,12 @@ async function onSubmit(): Promise<void> {
       </p>
       <label>
         <span>{{ t('auth.email') }}</span>
-        <Input v-model="email" class="auth-control" type="email" autocomplete="username" required />
+        <Input v-model="email" type="email" autocomplete="username" required />
       </label>
       <label>
         <span>{{ t('auth.password') }}</span>
         <div class="password-field">
-          <Input v-model="password" class="auth-control" :type="passwordVisible ? 'text' : 'password'" autocomplete="current-password" required />
+          <Input v-model="password" :type="passwordVisible ? 'text' : 'password'" autocomplete="current-password" required />
           <button type="button" class="password-toggle" :aria-label="t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword')" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible">{{ t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword') }}</button>
         </div>
       </label>
@@ -105,7 +105,7 @@ async function onSubmit(): Promise<void> {
       <p v-if="error" class="error" role="alert">
         {{ error }}
       </p>
-      <Button class="auth-control" type="submit" block :disabled="pending || !settings.settingsReady || (settings.captchaRequired && !captchaToken)">
+      <Button type="submit" block :disabled="pending || !settings.settingsReady || (settings.captchaRequired && !captchaToken)">
         {{ pending ? t('auth.loggingIn') : t('auth.submitLogin') }}
       </Button>
       <RouterLink
@@ -120,32 +120,6 @@ async function onSubmit(): Promise<void> {
 </template>
 
 <style scoped>
-.auth-form {
-  display: grid;
-  gap: var(--cshell-space-4);
-}
-
-.auth-form__title {
-  margin: 0;
-  font-size: var(--cshell-type-compact-title);
-  letter-spacing: -0.01em;
-}
-
-.auth-form__caption {
-  margin: -0.45rem 0 0.1rem;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
-}
-
-.password-field { position: relative; }
-.password-field :deep(input) { padding-right: 5.5rem; }
-.password-toggle { position: absolute; inset-block: 0; right: 0.25rem; min-width: 44px; padding-inline: 0.5rem; border: 0; background: transparent; color: var(--cshell-accent); cursor: pointer; }
-.auth-form label {
-  display: grid;
-  gap: var(--cshell-space-2);
-  font-size: var(--cshell-type-body);
-}
-
 .notice {
   margin: 0;
   color: var(--cshell-text-muted);
@@ -156,7 +130,7 @@ async function onSubmit(): Promise<void> {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--cshell-accent);
+  color: var(--cshell-seal);
   cursor: pointer;
   font: inherit;
   text-decoration: underline;
@@ -165,15 +139,5 @@ async function onSubmit(): Promise<void> {
 .error {
   margin: 0;
   color: var(--cshell-danger);
-}
-
-.auth-link {
-  text-align: center;
-  color: var(--cshell-accent);
-  text-decoration: none;
-  min-height: 2.75rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 </style>

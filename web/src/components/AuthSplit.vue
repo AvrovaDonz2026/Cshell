@@ -36,8 +36,6 @@ const theme = useThemeStore()
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--cshell-bg);
-  color: var(--cshell-text);
 }
 
 .auth-header {
@@ -56,8 +54,9 @@ const theme = useThemeStore()
   align-items: center;
   gap: 0.6rem;
   color: inherit;
-  font-size: 1rem;
-  font-weight: 650;
+  font-family: var(--cshell-font-serif);
+  font-size: 1.35rem;
+  font-weight: var(--cshell-weight-regular);
   text-decoration: none;
 }
 
@@ -74,10 +73,67 @@ const theme = useThemeStore()
 }
 
 .auth-content {
-  width: min(100%, 23.75rem);
+  width: min(100%, var(--cshell-auth-width));
+  min-width: 0;
+  --cshell-control-height: var(--cshell-control-height-auth);
+}
+
+
+.auth-content :deep(.auth-form),
+.auth-content :deep(.auth-card) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--cshell-space-4);
+}
+
+.auth-content :deep(.auth-title) {
+  margin: 0;
+  font-size: var(--cshell-type-compact-title);
+  line-height: var(--cshell-leading-compact-title);
+}
+
+.auth-content :deep(.auth-caption) {
+  margin: 0;
+  color: var(--cshell-text-muted);
+}
+
+.auth-content :deep(.auth-form label) {
+  display: grid;
+  gap: var(--cshell-space-2);
   min-width: 0;
 }
 
+.auth-content :deep(.password-field) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+}
+
+.auth-content :deep(.password-toggle) {
+  min-width: 44px;
+  max-width: 8.5rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--cshell-control-border);
+  border-inline-start: 0;
+  background: var(--cshell-surface);
+  color: var(--cshell-seal);
+  font-size: var(--cshell-type-small);
+  cursor: pointer;
+}
+
+.auth-content :deep(.password-toggle:hover) {
+  background: var(--cshell-surface-muted);
+}
+
+.auth-content :deep(.auth-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  color: var(--cshell-seal);
+  text-align: center;
+  text-underline-offset: 0.18em;
+}
 @media (max-width: 600px) {
   .auth-header { min-height: 3.75rem; padding-inline: 1.25rem; }
   .auth-main { padding: 2rem 1.25rem 3rem; }

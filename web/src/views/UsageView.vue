@@ -4,6 +4,10 @@ import { useI18n } from 'vue-i18n'
 import { fetchUsageLogs, fetchUsageTrend } from '@/api/usage'
 import type { TrendResponse, UsageLog } from '@/api/types'
 import { ApiError } from '@/api/types'
+import DataTable from '@/components/DataTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
+import FilterToolbar from '@/components/FilterToolbar.vue'
+import PanelCard from '@/components/PanelCard.vue'
 import Button from '@/components/primitives/Button.vue'
 import Input from '@/components/primitives/Input.vue'
 import UsageTrendChart from '@/components/user/UsageTrendChart.vue'
@@ -327,103 +331,96 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <header class="page__head">
-      <div class="page__head-text">
+  <div class="workspace-page">
+    <header class="workspace-page__head">
+      <div class="workspace-page__head-text">
         <h1>{{ t('pages.usage') }}</h1>
-        <p class="page__subtitle">{{ t('usage.subtitle') }}</p>
+        <p class="workspace-page__subtitle">{{ t('usage.subtitle') }}</p>
       </div>
-      <div class="page__actions">
+      <div class="workspace-page__actions">
         <Button variant="secondary" @click="applyRange">
           {{ t('common.apply') }}
         </Button>
       </div>
     </header>
 
-    <div class="toolbar">
+    <FilterToolbar>
       <label class="field">
-        <span class="field__label">{{ t('usage.startDate') }}</span>
+        <span class="caption">{{ t('usage.startDate') }}</span>
         <Input v-model="draftStart" type="date" />
       </label>
       <label class="field">
-        <span class="field__label">{{ t('usage.endDate') }}</span>
+        <span class="caption">{{ t('usage.endDate') }}</span>
         <Input v-model="draftEnd" type="date" />
       </label>
-      <p class="toolbar__meta">
+      <p class="usage-timezone caption">
         {{ t('usage.timezone') }}: {{ timezone }}
       </p>
-    </div>
+    </FilterToolbar>
 
-    <div class="applied">
-      <p class="applied__text" role="status">
+    <div class="applied caption">
+      <p role="status">
         {{ appliedRangeText }}
       </p>
-      <p class="applied__hint">
+      <p>
         {{ rangeLimitText }}
       </p>
-      <p v-if="rangeErrorText" class="error" role="alert">
+      <EmptyState v-if="rangeErrorText" class="range-error" tone="danger">
         {{ rangeErrorText }}
-      </p>
+      </EmptyState>
     </div>
 
-    <div class="strip">
-      <div class="segmented" role="group" :aria-label="t('usage.viewLabel')">
-        <button
-          v-for="item in viewModes"
-          :key="item.id"
-          type="button"
-          class="segmented__btn"
-          :aria-pressed="viewMode === item.id"
-          @click="onViewMode(item.id)"
-        >
-          {{ t(item.labelKey) }}
-        </button>
-      </div>
-      <div class="segmented" role="group" :aria-label="t('usage.scaleLabel')">
-        <button
-          v-for="item in scales"
-          :key="item.id"
-          type="button"
-          class="segmented__btn"
-          :aria-pressed="scale === item.id"
-          @click="onScale(item.id)"
-        >
-          {{ t(item.labelKey) }}
-        </button>
-      </div>
-      <div class="segmented" role="group" :aria-label="t('usage.metricLabel')">
-        <button
-          v-for="item in metrics"
-          :key="item.id"
-          type="button"
-          class="segmented__btn"
-          :aria-pressed="metric === item.id"
-          @click="metric = item.id"
-        >
-          {{ t(item.labelKey) }}
-        </button>
-      </div>
-    </div>
+    <PanelCard
+      title-id="usage-calendar-title"
+      :title="t('usage.heatmapTitle')"
+      :description="t('usage.heatmapCaption')"
+    >
+      <template #actions>
+        <FilterToolbar>
+          <div class="segmented" role="group" :aria-label="t('usage.viewLabel')">
+            <Button
+              v-for="item in viewModes"
+              :key="item.id"
+              class="segmented__btn"
+              :variant="viewMode === item.id ? 'primary' : 'secondary'"
+              :aria-pressed="viewMode === item.id"
+              @click="onViewMode(item.id)"
+            >
+              {{ t(item.labelKey) }}
+            </Button>
+          </div>
+          <div class="segmented" role="group" :aria-label="t('usage.scaleLabel')">
+            <Button
+              v-for="item in scales"
+              :key="item.id"
+              class="segmented__btn"
+              :variant="scale === item.id ? 'primary' : 'secondary'"
+              :aria-pressed="scale === item.id"
+              @click="onScale(item.id)"
+            >
+              {{ t(item.labelKey) }}
+            </Button>
+          </div>
+          <div class="segmented" role="group" :aria-label="t('usage.metricLabel')">
+            <Button
+              v-for="item in metrics"
+              :key="item.id"
+              class="segmented__btn"
+              :variant="metric === item.id ? 'primary' : 'secondary'"
+              :aria-pressed="metric === item.id"
+              @click="metric = item.id"
+            >
+              {{ t(item.labelKey) }}
+            </Button>
+          </div>
+        </FilterToolbar>
+      </template>
 
-    <section class="panel" aria-labelledby="usage-calendar-title">
-      <div class="panel__head">
-        <h2 id="usage-calendar-title" class="panel__title">
-          {{ t('usage.heatmapTitle') }}
-        </h2>
-        <p class="panel__caption">{{ t('usage.heatmapCaption') }}</p>
-      </div>
+      <EmptyState v-if="loading">{{ t('common.loading') }}</EmptyState>
+      <EmptyState v-else-if="error" tone="danger">{{ error }}</EmptyState>
+      <EmptyState v-else-if="!points.length">{{ t('usage.empty') }}</EmptyState>
 
-      <div v-if="loading" role="status" class="state">
-        {{ t('common.loading') }}
-      </div>
-      <p v-else-if="error" class="error" role="alert">
-        {{ error }}
-      </p>
-      <p v-else-if="!points.length" role="status" class="state">
-        {{ t('usage.empty') }}
-      </p>
-
-      <template v-else>
+      <div v-else class="usage-chart" role="region" :aria-label="t('usage.heatmapTitle')" tabindex="0">
         <UsageTrendChart
           :scale="scale"
           :series="trendSeries"
@@ -438,85 +435,63 @@ onMounted(() => {
           :view-mode="viewMode"
           :translate="t"
         />
-      </template>
-    </section>
-
-    <section class="panel" aria-labelledby="usage-models-title">
-      <div class="panel__head">
-        <h2 id="usage-models-title" class="panel__title">
-          {{ t('usage.modelsTitle') }}
-        </h2>
-        <p class="panel__caption">{{ t('usage.modelsCaption') }}</p>
       </div>
+    </PanelCard>
 
-      <p v-if="!models.length" class="state" role="status">
-        {{ t('usage.modelsEmpty') }}
-      </p>
-      <div v-else class="table-wrap">
-        <table class="table">
-          <thead>
-            <tr>
-              <th>{{ t('usage.modelsModel') }}</th>
-              <th>{{ t('usage.modelsRequests') }}</th>
-              <th>{{ t('usage.modelsTokens') }}</th>
-              <th>{{ t('usage.modelsCost') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in models" :key="row.model">
-              <td>{{ row.model }}</td>
-              <td>{{ formatNumber(row.requests) }}</td>
-              <td>{{ formatNumber(row.total_tokens) }}</td>
-              <td>{{ formatNumber(row.cost ?? row.actual_cost) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    <PanelCard
+      title-id="usage-models-title"
+      :title="t('usage.modelsTitle')"
+      :description="t('usage.modelsCaption')"
+    >
+      <EmptyState v-if="!models.length">{{ t('usage.modelsEmpty') }}</EmptyState>
+      <DataTable v-else :label="t('usage.modelsTitle')">
+        <template #head>
+          <tr>
+            <th scope="col">{{ t('usage.modelsModel') }}</th>
+            <th scope="col" class="table-end">{{ t('usage.modelsRequests') }}</th>
+            <th scope="col" class="table-end">{{ t('usage.modelsTokens') }}</th>
+            <th scope="col" class="table-end">{{ t('usage.modelsCost') }}</th>
+          </tr>
+        </template>
+        <tr v-for="row in models" :key="row.model">
+          <td>{{ row.model }}</td>
+          <td class="table-end numeric">{{ formatNumber(row.requests) }}</td>
+          <td class="table-end numeric">{{ formatNumber(row.total_tokens) }}</td>
+          <td class="table-end numeric">{{ formatNumber(row.cost ?? row.actual_cost) }}</td>
+        </tr>
+      </DataTable>
+    </PanelCard>
 
-    <section class="panel" aria-labelledby="usage-logs-title">
-      <div class="panel__head">
-        <h2 id="usage-logs-title" class="panel__title">
-          {{ t('usage.logsTitle') }}
-        </h2>
-        <p class="panel__caption">{{ t('usage.logsCaption') }}</p>
-      </div>
-
-      <p v-if="logsLoading" role="status" class="state">
-        {{ t('common.loading') }}
-      </p>
-      <p v-else-if="logsError" class="error" role="alert">
-        {{ logsError }}
-      </p>
-      <p v-else-if="!logs.length" role="status" class="state">
-        {{ t('usage.logsEmpty') }}
-      </p>
+    <PanelCard
+      title-id="usage-logs-title"
+      :title="t('usage.logsTitle')"
+      :description="t('usage.logsCaption')"
+    >
+      <EmptyState v-if="logsLoading">{{ t('common.loading') }}</EmptyState>
+      <EmptyState v-else-if="logsError" tone="danger">{{ logsError }}</EmptyState>
+      <EmptyState v-else-if="!logs.length">{{ t('usage.logsEmpty') }}</EmptyState>
 
       <template v-else>
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>{{ t('usage.logsModel') }}</th>
-                <th>{{ t('usage.logsDuration') }}</th>
-                <th>{{ t('usage.logsCost') }}</th>
-                <th>{{ t('usage.logsActualCost') }}</th>
-                <th>{{ t('usage.logsCreated') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in logs" :key="row.id">
-                <td>{{ row.model || '—' }}</td>
-                <td>{{ formatNumber(row.duration_ms) }}</td>
-                <td>{{ formatNumber(row.total_cost) }}</td>
-                <td>{{ formatNumber(row.actual_cost) }}</td>
-                <td>{{ row.created_at || '—' }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <DataTable :label="t('usage.logsTitle')">
+          <template #head>
+            <tr>
+              <th scope="col">{{ t('usage.logsModel') }}</th>
+              <th scope="col" class="table-end">{{ t('usage.logsDuration') }}</th>
+              <th scope="col" class="table-end">{{ t('usage.logsCost') }}</th>
+              <th scope="col" class="table-end">{{ t('usage.logsActualCost') }}</th>
+              <th scope="col" class="table-end">{{ t('usage.logsCreated') }}</th>
+            </tr>
+          </template>
+          <tr v-for="row in logs" :key="row.id">
+            <td>{{ row.model || '—' }}</td>
+            <td class="table-end numeric">{{ formatNumber(row.duration_ms) }}</td>
+            <td class="table-end numeric">{{ formatNumber(row.total_cost) }}</td>
+            <td class="table-end numeric">{{ formatNumber(row.actual_cost) }}</td>
+            <td class="table-end numeric">{{ row.created_at || '—' }}</td>
+          </tr>
+        </DataTable>
 
-        <div class="pager">
+        <div class="workspace-page__actions pager">
           <Button
             variant="secondary"
             :disabled="logsPage <= 1 || logsLoading"
@@ -524,7 +499,7 @@ onMounted(() => {
           >
             {{ t('common.prev') }}
           </Button>
-          <span class="pager__status">
+          <span class="caption">
             {{ t('usage.logsPage', { page: logsPage, pages: logsPages }) }}
           </span>
           <Button
@@ -536,214 +511,62 @@ onMounted(() => {
           </Button>
         </div>
       </template>
-    </section>
+    </PanelCard>
   </div>
 </template>
 
 <style scoped>
-.page {
-  display: grid;
-  gap: var(--cshell-page-gap);
-  min-width: 0;
-}
-
-.page__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.page__head-text {
-  display: grid;
-  gap: 0.3rem;
-}
-
-.page h1 {
-  margin: 0;
-  font-size: var(--cshell-type-page-lg);
-  line-height: var(--cshell-leading-page-lg);
-  letter-spacing: -0.01em;
-}
-
-.page__subtitle {
-  margin: 0;
-  font-size: var(--cshell-type-body);
-  color: var(--cshell-text-muted);
-}
-
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.7rem;
-  align-items: end;
-  padding: 0.9rem 1rem;
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
-}
-
 .field {
   display: grid;
-  gap: 0.3rem;
-  min-width: min(100%, 10.5rem);
+  flex: 0 1 10.5rem;
+  gap: var(--cshell-space-1);
 }
 
-.field__label {
-  font-size: 0.8rem;
-  color: var(--cshell-text-muted);
-}
-
-.toolbar__meta {
-  margin: 0 0 0.6rem auto;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
+.usage-timezone {
+  margin: 0 0 var(--cshell-space-2);
   overflow-wrap: anywhere;
 }
 
 .applied {
   display: grid;
-  gap: 0.2rem;
-  margin-top: -0.5rem;
-  font-size: 0.84rem;
-  color: var(--cshell-text-muted);
+  gap: var(--cshell-space-1);
+  overflow-wrap: anywhere;
 }
 
-.applied__text,
-.applied__hint {
+.applied p {
   margin: 0;
 }
 
-.strip {
-  display: grid;
-  gap: 0.6rem;
+.applied .range-error {
+  padding: 0;
+  text-align: start;
 }
 
 .segmented {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 0.2rem;
-  width: fit-content;
-  max-width: 100%;
-  padding: 0.2rem;
-  border-radius: var(--cshell-radius-control);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
+  gap: 1px;
 }
 
-.segmented__btn {
-  min-height: 2.25rem;
-  padding: 0.3rem 0.75rem;
-  border: 0;
-  border-radius: calc(var(--cshell-radius-control) - 3px);
-  background: transparent;
-  color: var(--cshell-text-muted);
-  font-size: 0.88rem;
-  cursor: pointer;
-}
-
-.segmented__btn[aria-pressed='true'] {
-  background: var(--cshell-surface);
-  color: var(--cshell-text);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(44, 36, 28, 0.1);
-}
-
-.panel {
-  display: grid;
-  gap: 1rem;
-  padding: var(--cshell-panel-padding-lg);
-  border-radius: var(--cshell-radius-panel-lg);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
+.segmented .segmented__btn {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow-x: auto;
-}
-
-.panel__head {
-  display: grid;
-  gap: 0.15rem;
-}
-
-.panel__title {
-  margin: 0;
-  font-size: var(--cshell-type-section);
-}
-
-.panel__caption {
-  margin: 0;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
-}
-
-.state {
-  margin: 0;
-  color: var(--cshell-text-muted);
-}
-
-.table-wrap {
-  overflow-x: auto;
-  min-width: 0;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9rem;
-}
-
-.table th,
-.table td {
-  padding: 0.55rem 0.6rem;
-  text-align: left;
-  border-bottom: 1px solid var(--cshell-border);
+  padding-inline: var(--cshell-space-3);
   overflow-wrap: anywhere;
 }
 
-.table td:not(:first-child),
-.table th:not(:first-child) {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
+.usage-chart {
+  min-width: 0;
+  overflow-x: auto;
+  padding: var(--cshell-space-1);
+}
+
+.table-end {
+  text-align: end;
   white-space: nowrap;
 }
 
-.table th {
-  color: var(--cshell-text-muted);
-  font-weight: 600;
-  font-size: 0.8rem;
-}
-
-.pager {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.pager__status {
-  font-size: 0.86rem;
-  color: var(--cshell-text-muted);
-}
-
-.error {
-  margin: 0;
-  color: var(--cshell-danger);
-}
-
-@media (max-width: 640px) {
-  .toolbar__meta {
-    margin-left: 0;
-  }
-
-  .panel {
-    padding: var(--cshell-panel-padding-mobile);
-  }
-}
-
-@media (max-width: 1023px) {
-  .segmented__btn {
-    min-height: 44px;
-  }
+.table-end.numeric {
+  font-family: var(--cshell-font-mono);
 }
 </style>

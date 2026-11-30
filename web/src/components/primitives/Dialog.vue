@@ -172,7 +172,7 @@ body.cshell-user-portals .cshell-dialog-root,
 .cshell-dialog-overlay {
   position: absolute;
   inset: 0;
-  background: var(--cshell-overlay, rgba(44, 36, 28, 0.42));
+  background-color: var(--cshell-overlay, rgb(21 20 15 / 56%));
 }
 
 .cshell-dialog {
@@ -184,11 +184,12 @@ body.cshell-user-portals .cshell-dialog-root,
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--cshell-radius-window, 20px);
-  background: var(--cshell-surface, #fff9f0);
-  color: var(--cshell-text, #2c241c);
-  border: 1px solid var(--cshell-border, #d9cbb8);
-  box-shadow: var(--cshell-shadow, 0 12px 32px rgba(44, 36, 28, 0.08));
+  border-radius: 0;
+  background-color: var(--cshell-surface, #f8f6ef);
+  color: var(--cshell-text, #15140f);
+  border: 1px solid var(--cshell-border-strong, #c4bba6);
+  border-block-start: 2px solid var(--cshell-rule-strong, #15140f);
+  box-shadow: var(--cshell-shadow);
   padding: 0;
 }
 
@@ -199,7 +200,7 @@ body.cshell-user-portals .cshell-dialog-root,
 }
 
 .cshell-dialog__header {
-  border-bottom: 1px solid var(--cshell-border, #d9cbb8);
+  border-block-end: 1px solid var(--cshell-border, #dad3c2);
 }
 
 .cshell-dialog__body {
@@ -210,7 +211,9 @@ body.cshell-user-portals .cshell-dialog-root,
 
 .cshell-dialog__title {
   margin: 0;
-  font-size: 1.15rem;
+  font-family: var(--cshell-font-serif, Georgia, serif);
+  font-size: var(--cshell-type-compact-title, 1.5rem);
+  font-weight: var(--cshell-weight-regular, 400);
 }
 
 .cshell-dialog__footer {
@@ -218,6 +221,6 @@ body.cshell-user-portals .cshell-dialog-root,
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5rem;
-  border-top: 1px solid var(--cshell-border, #d9cbb8);
+  border-block-start: 1px solid var(--cshell-border, #dad3c2);
 }
 </style>

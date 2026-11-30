@@ -4,7 +4,13 @@ import { useI18n } from 'vue-i18n'
 import { cancelOrder, fetchMyOrders } from '@/api/billing'
 import type { PaymentOrder } from '@/api/types'
 import { ApiError } from '@/api/types'
+import DataTable from '@/components/DataTable.vue'
+import EmptyState from '@/components/EmptyState.vue'
+import FilterToolbar from '@/components/FilterToolbar.vue'
+import PanelCard from '@/components/PanelCard.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import Button from '@/components/primitives/Button.vue'
+import Input from '@/components/primitives/Input.vue'
 import { normalizeOrderStatus, type NormalizedOrderStatus } from '@/lib/payment'
 
 const { t } = useI18n()
@@ -37,6 +43,13 @@ const statusLabel: Record<NormalizedOrderStatus, string> = {
   cancelled: 'orders.statusCancelled',
   refunded: 'orders.statusRefunded',
   unknown: 'orders.statusUnknown',
+}
+
+const statusTones: Partial<Record<NormalizedOrderStatus, 'success' | 'warning' | 'danger'>> = {
+  paid: 'success',
+  pending: 'warning',
+  expired: 'warning',
+  failed: 'danger',
 }
 
 function normalized(order: PaymentOrder): NormalizedOrderStatus {
@@ -168,348 +181,192 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <header class="page__head">
-      <div class="page__head-text">
+  <div class="workspace-page">
+    <header class="workspace-page__head">
+      <div class="workspace-page__head-text">
         <h1>{{ t('pages.orders') }}</h1>
-        <p class="page__subtitle">{{ t('orders.subtitle') }}</p>
+        <p class="workspace-page__subtitle">{{ t('orders.subtitle') }}</p>
       </div>
     </header>
 
     <dl class="summary-strip">
       <div v-for="item in summary" :key="item.label" class="summary-item">
-        <dd class="summary-item__value">{{ item.value }}</dd>
-        <dt class="summary-item__caption">{{ item.label }}</dt>
+        <dt class="summary-item__caption caption">{{ item.label }}</dt>
+        <dd class="summary-item__value numeric">{{ item.value }}</dd>
       </div>
     </dl>
 
-    <div class="filterbar">
-      <label class="filterbar__field">
-        <span class="filterbar__label">{{ t('orders.filter') }}</span>
-        <select v-model="statusFilter" class="filterbar__select">
-          <option v-for="option in filterOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
-      </label>
-      <label class="filterbar__field filterbar__field--grow">
-        <span class="filterbar__label">{{ t('orders.search') }}</span>
-        <input
-          v-model="search"
-          type="search"
-          class="filterbar__input"
-          :placeholder="t('orders.searchPlaceholder')"
-        >
-      </label>
-    </div>
+    <PanelCard as="div">
+      <FilterToolbar>
+        <label class="filterbar__field">
+          <span class="caption">{{ t('orders.filter') }}</span>
+          <select v-model="statusFilter" class="filterbar__select">
+            <option v-for="option in filterOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
+        </label>
+        <label class="filterbar__field filterbar__field--grow">
+          <span class="caption">{{ t('orders.search') }}</span>
+          <Input v-model="search" type="search" class="filterbar__input" :placeholder="t('orders.searchPlaceholder')" />
+        </label>
+      </FilterToolbar>
 
-    <p v-if="loading" role="status" class="state">
-      {{ t('common.loading') }}
-    </p>
-    <p v-else-if="error" class="error" role="alert">
-      {{ error }}
-    </p>
-    <p v-else-if="!orders.length" role="status" class="state">
-      {{ t('orders.empty') }}
-    </p>
-    <p v-else-if="!visibleOrders.length" role="status" class="state">
-      {{ t('orders.emptyFiltered') }}
-    </p>
+      <EmptyState v-if="loading">{{ t('common.loading') }}</EmptyState>
+      <EmptyState v-else-if="error" tone="danger">{{ error }}</EmptyState>
+      <EmptyState v-else-if="!orders.length">{{ t('orders.empty') }}</EmptyState>
+      <EmptyState v-else-if="!visibleOrders.length">{{ t('orders.emptyFiltered') }}</EmptyState>
 
-    <template v-else>
-      <div class="table-panel">
-        <div class="table-wrap">
-          <table class="table">
-            <thead>
-              <tr>
-                <th>{{ t('orders.id') }}</th>
-                <th>{{ t('orders.amount') }}</th>
-                <th>{{ t('orders.payAmount') }}</th>
-                <th>{{ t('orders.status') }}</th>
-                <th>{{ t('orders.type') }}</th>
-                <th>{{ t('orders.payment') }}</th>
-                <th>{{ t('orders.tradeNo') }}</th>
-                <th>{{ t('orders.created') }}</th>
-                <th>{{ t('orders.expires') }}</th>
-                <th>{{ t('orders.paid') }}</th>
-                <th class="table__actions">{{ t('orders.actions') }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="order in visibleOrders" :key="order.id">
-                <td class="mono">{{ order.id }}</td>
-                <td>{{ order.amount }}{{ order.currency ? ` ${order.currency}` : '' }}</td>
-                <td>{{ formatAmount(order) }}</td>
-                <td>
-                  <span class="status" :class="`status--${normalized(order)}`">
-                    {{ statusText(order) }}
-                  </span>
-                  <span
-                    v-if="order.status && order.status !== statusText(order)"
-                    class="status-raw"
-                  >
-                    {{ order.status }}
-                  </span>
-                </td>
-                <td>{{ order.order_type || '—' }}</td>
-                <td>{{ order.payment_type || '—' }}</td>
-                <td class="mono trade-no">
-                  {{ order.out_trade_no || '—' }}
-                </td>
-                <td>{{ order.created_at || '—' }}</td>
-                <td>{{ order.expires_at || '—' }}</td>
-                <td>{{ order.paid_at || '—' }}</td>
-                <td class="table__actions">
-                  <Button
-                    v-if="isPending(order)"
-                    variant="secondary"
-                    :disabled="cancellingId === order.id"
-                    @click="onCancel(order)"
-                  >
-                    {{ cancellingId === order.id ? t('orders.cancelling') : t('orders.cancel') }}
-                  </Button>
-                  <span v-else>—</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+      <template v-else>
+        <DataTable :label="t('pages.orders')">
+          <template #head>
+            <tr>
+              <th scope="col">{{ t('orders.id') }}</th>
+              <th scope="col" class="table-end">{{ t('orders.amount') }}</th>
+              <th scope="col" class="table-end">{{ t('orders.payAmount') }}</th>
+              <th scope="col">{{ t('orders.status') }}</th>
+              <th scope="col">{{ t('orders.type') }}</th>
+              <th scope="col">{{ t('orders.payment') }}</th>
+              <th scope="col">{{ t('orders.tradeNo') }}</th>
+              <th scope="col">{{ t('orders.created') }}</th>
+              <th scope="col">{{ t('orders.expires') }}</th>
+              <th scope="col">{{ t('orders.paid') }}</th>
+              <th scope="col" class="table__actions table-end">{{ t('orders.actions') }}</th>
+            </tr>
+          </template>
+          <tr v-for="order in visibleOrders" :key="order.id">
+            <td class="mono">{{ order.id }}</td>
+            <td class="table-end numeric">{{ order.amount }}{{ order.currency ? ` ${order.currency}` : '' }}</td>
+            <td class="table-end numeric">{{ formatAmount(order) }}</td>
+            <td>
+              <StatusBadge
+                class="status"
+                :class="`status--${normalized(order)}`"
+                :tone="statusTones[normalized(order)]"
+              >
+                {{ statusText(order) }}
+              </StatusBadge>
+              <span
+                v-if="order.status && order.status !== statusText(order)"
+                class="status-raw caption"
+              >
+                {{ order.status }}
+              </span>
+            </td>
+            <td>{{ order.order_type || '—' }}</td>
+            <td>{{ order.payment_type || '—' }}</td>
+            <td class="mono trade-no">
+              {{ order.out_trade_no || '—' }}
+            </td>
+            <td class="order-date">{{ order.created_at || '—' }}</td>
+            <td class="order-date">{{ order.expires_at || '—' }}</td>
+            <td class="order-date">{{ order.paid_at || '—' }}</td>
+            <td class="table__actions table-end">
+              <Button
+                v-if="isPending(order)"
+                variant="secondary"
+                :disabled="cancellingId === order.id"
+                @click="onCancel(order)"
+              >
+                {{ cancellingId === order.id ? t('orders.cancelling') : t('orders.cancel') }}
+              </Button>
+              <span v-else>—</span>
+            </td>
+          </tr>
+        </DataTable>
+
+        <div class="workspace-page__actions pager">
+          <Button
+            variant="secondary"
+            :disabled="page <= 1 || loading"
+            @click="load(page - 1)"
+          >
+            {{ t('common.prev') }}
+          </Button>
+          <span class="caption">
+            {{ t('orders.page', { page, pages }) }}
+          </span>
+          <Button
+            variant="secondary"
+            :disabled="page >= pages || loading"
+            @click="load(page + 1)"
+          >
+            {{ t('common.next') }}
+          </Button>
         </div>
-      </div>
-
-      <div class="pager">
-        <Button
-          variant="secondary"
-          :disabled="page <= 1 || loading"
-          @click="load(page - 1)"
-        >
-          {{ t('common.prev') }}
-        </Button>
-        <span class="pager__status">
-          {{ t('orders.page', { page, pages }) }}
-        </span>
-        <Button
-          variant="secondary"
-          :disabled="page >= pages || loading"
-          @click="load(page + 1)"
-        >
-          {{ t('common.next') }}
-        </Button>
-      </div>
-    </template>
+      </template>
+    </PanelCard>
   </div>
 </template>
 
 <style scoped>
-.page {
-  display: grid;
-  gap: var(--cshell-page-gap);
-  min-width: 0;
-}
-
-.page__head-text {
-  display: grid;
-  gap: 0.3rem;
-}
-
-.page h1 {
-  margin: 0;
-  font-size: var(--cshell-type-page);
-  letter-spacing: -0.01em;
-}
-
-.page__subtitle {
-  margin: 0;
-  font-size: var(--cshell-type-body);
-  color: var(--cshell-text-muted);
-}
-
 .summary-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.85rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--cshell-space-4);
   margin: 0;
 }
 
 .summary-item {
-  padding: 1rem 1.1rem;
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
   min-width: 0;
-}
-
-.summary-item__value {
-  margin: 0;
-  font-size: 1.4rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
+  padding-block: var(--cshell-space-3);
+  border-block-start: 1px solid var(--cshell-border-strong);
   overflow-wrap: anywhere;
 }
 
-.summary-item__caption {
-  margin-top: 0.2rem;
-  font-size: 0.8rem;
-  color: var(--cshell-text-muted);
-}
-
-.filterbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 0.75rem;
-  padding: 0.85rem 1rem;
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
+.summary-item__value {
+  margin: var(--cshell-space-1) 0 0;
+  font-family: var(--cshell-font-mono);
+  font-size: 1.35rem;
+  font-weight: var(--cshell-weight-medium);
 }
 
 .filterbar__field {
   display: grid;
-  gap: 0.3rem;
-  min-width: min(100%, 11rem);
+  flex: 0 1 11rem;
+  gap: var(--cshell-space-1);
 }
 
 .filterbar__field--grow {
   flex: 1 1 16rem;
 }
 
-.filterbar__label {
-  font-size: 0.8rem;
-  color: var(--cshell-text-muted);
-}
-
-.filterbar__select,
-.filterbar__input {
-  min-height: 2.5rem;
-  padding: 0.45rem 0.7rem;
+.filterbar__select {
+  width: 100%;
+  min-height: var(--cshell-control-height);
+  padding-inline: var(--cshell-space-3);
+  border: 1px solid var(--cshell-control-border);
   border-radius: var(--cshell-radius-control);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
+  background-color: var(--cshell-surface);
   color: var(--cshell-text);
 }
 
-.table-panel {
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  overflow: hidden;
-}
-
-.table-wrap {
-  overflow-x: auto;
-  max-width: 100%;
-}
-
-.table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.88rem;
-}
-
-.table th,
-.table td {
-  padding: 0.65rem 0.75rem;
-  text-align: left;
-  border-bottom: 1px solid var(--cshell-border);
+.table-end {
+  text-align: end;
   white-space: nowrap;
 }
 
-.table td:nth-child(2),
-.table td:nth-child(3) {
-  font-variant-numeric: tabular-nums;
-}
-
-.table th {
-  color: var(--cshell-text-muted);
-  font-weight: 600;
-  font-size: 0.78rem;
-  letter-spacing: 0.02em;
-  background: var(--cshell-surface-muted);
-}
-
-.table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.table th.table__actions,
-.table td.table__actions {
-  text-align: right;
-}
-
-.table td:nth-child(2),
-.table td:nth-child(3),
-.table th:nth-child(2),
-.table th:nth-child(3) {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
 .trade-no {
-  white-space: normal;
+  min-width: 8rem;
   overflow-wrap: anywhere;
 }
 
-.status {
-  display: inline-block;
-  padding: 0.1rem 0.45rem;
-  border-radius: var(--cshell-radius-badge);
-  background: var(--cshell-surface-muted);
-  font-weight: 600;
-}
-
-.status--paid {
-  background: color-mix(in srgb, var(--cshell-accent) 18%, transparent);
-  color: var(--cshell-accent);
-}
-
-.status--pending {
-  background: var(--cshell-accent-soft);
-  color: var(--cshell-accent);
+.order-date {
+  white-space: nowrap;
 }
 
 .status-raw {
   display: block;
-  font-size: 0.72rem;
-  color: var(--cshell-text-muted);
+  margin-block-start: var(--cshell-space-1);
 }
 
-.mono {
+.mono,
+.table-end.numeric,
+.order-date {
   font-family: var(--cshell-font-mono);
 }
 
 .pager {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   justify-content: flex-end;
-  gap: 0.75rem;
-}
-
-.pager__status {
-  font-size: 0.86rem;
-  color: var(--cshell-text-muted);
-}
-
-.state {
-  margin: 0;
-  color: var(--cshell-text-muted);
-}
-
-.error {
-  margin: 0;
-  color: var(--cshell-danger);
-}
-
-@media (max-width: 640px) {
-  .summary-strip {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 1023px) {
-  .filterbar__select,
-  .filterbar__input {
-    min-height: 44px;
-  }
 }
 </style>

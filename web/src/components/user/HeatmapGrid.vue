@@ -68,11 +68,11 @@ function monthLabel(cell: HeatmapMonthCell): string {
 .day-layout { display:grid; min-width:24rem; }
 .weekdays { display:grid; grid-template-rows:repeat(7,minmax(0,1fr)); gap:.25rem; font-size:.65rem; line-height:1; color:var(--cshell-text-muted); align-items:center; }
 .day-grid { display:grid; grid-auto-flow:column; grid-template-rows:repeat(7,minmax(0,1fr)); gap:.25rem; }
-.cell { aspect-ratio:1; min-width:0; min-height:0.75rem; border:1px solid transparent; border-radius:3px; padding:0; font-size:.65rem; cursor:default; color:var(--cshell-text); }
+.cell { aspect-ratio:1; min-width:0; min-height:0.75rem; border:1px solid transparent; border-radius:0; padding:0; font-family:var(--cshell-font-mono); font-size:.65rem; cursor:default; color:var(--cshell-text); }
 .cell--month { aspect-ratio:auto; min-height:1.75rem; padding:.2rem; }
 .cell--l0 { background:var(--cshell-heat-0); } .cell--l1 { background:var(--cshell-heat-1); } .cell--l2 { background:var(--cshell-heat-2); } .cell--l3 { background:var(--cshell-heat-3); color:var(--cshell-heat-3-ink); } .cell--l4 { background:var(--cshell-heat-4); color:var(--cshell-heat-4-ink); }
 .cell--outside { opacity:.28; }
-.cell--missing { background:repeating-linear-gradient(135deg,transparent,transparent 3px,#ac95743b 3px,#ac95743b 5px); }
+.cell--missing { background:repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--cshell-text-muted) 22%, transparent) 3px 5px); }
 .legend { display:flex; align-items:center; justify-content:flex-end; gap:.25rem; font-size:.7rem; color:var(--cshell-text-muted); }
-.legend__swatch { width:.75rem; height:.75rem; border:1px solid var(--cshell-border); border-radius:2px; }
+.legend__swatch { width:.75rem; height:.75rem; border:1px solid var(--cshell-border); }
 </style>

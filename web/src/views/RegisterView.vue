@@ -136,8 +136,8 @@ async function onSubmit(): Promise<void> {
 <template>
   <AuthSplit>
     <div class="auth-card">
-      <h1 class="auth-card__title">{{ t('auth.registerTitle') }}</h1>
-      <p class="auth-card__caption">{{ t('auth.registerCaption') }}</p>
+      <h1 class="auth-title">{{ t('auth.registerTitle') }}</h1>
+      <p class="auth-caption">{{ t('auth.registerCaption') }}</p>
 
       <template v-if="settings.settingsFailed">
         <p class="disabled-msg" role="alert">
@@ -177,12 +177,12 @@ async function onSubmit(): Promise<void> {
       >
         <label>
           <span>{{ t('auth.email') }}</span>
-          <Input v-model="email" class="auth-control" type="email" autocomplete="username" required />
+          <Input v-model="email" type="email" autocomplete="username" required />
         </label>
         <label>
           <span>{{ t('auth.password') }}</span>
           <div class="password-field">
-            <Input v-model="password" class="auth-control" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" required />
+            <Input v-model="password" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" required />
             <button type="button" class="password-toggle" :aria-label="t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword')" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible">{{ t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword') }}</button>
           </div>
         </label>
@@ -190,7 +190,6 @@ async function onSubmit(): Promise<void> {
           <span>{{ t('auth.confirmPassword') }}</span>
           <Input
             v-model="confirmPassword"
-            class="auth-control"
             type="password"
             autocomplete="new-password"
             required
@@ -203,7 +202,6 @@ async function onSubmit(): Promise<void> {
             <div class="row">
               <Input
                 v-model="verifyCode"
-                class="auth-control"
                 autocomplete="one-time-code"
                 required
               />
@@ -245,13 +243,13 @@ async function onSubmit(): Promise<void> {
 
         <label>
           <span>{{ t('auth.invitationCode') }}</span>
-          <Input v-model="invitationCode" class="auth-control" autocomplete="off" />
+          <Input v-model="invitationCode" autocomplete="off" />
         </label>
 
         <p v-if="error" class="error" role="alert">
           {{ error }}
         </p>
-        <Button class="auth-control" type="submit" block :disabled="!canSubmit">
+        <Button type="submit" block :disabled="!canSubmit">
           {{ pending ? t('auth.registering') : t('auth.submitRegister') }}
         </Button>
       </form>
@@ -264,37 +262,6 @@ async function onSubmit(): Promise<void> {
 </template>
 
 <style scoped>
-.auth-card {
-  display: grid;
-  gap: var(--cshell-space-4);
-}
-
-.auth-card__title {
-  margin: 0;
-  font-size: var(--cshell-type-compact-title);
-  letter-spacing: -0.01em;
-}
-
-.auth-card__caption {
-  margin: -0.45rem 0 0.1rem;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
-}
-
-.password-field { position: relative; }
-.password-field :deep(input) { padding-right: 5.5rem; }
-.password-toggle { position: absolute; inset-block: 0; right: 0.25rem; min-width: 44px; padding-inline: 0.5rem; border: 0; background: transparent; color: var(--cshell-accent); cursor: pointer; }
-.auth-form {
-  display: grid;
-  gap: var(--cshell-space-4);
-}
-
-.auth-card label {
-  display: grid;
-  gap: var(--cshell-space-2);
-  font-size: var(--cshell-type-body);
-}
-
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -326,15 +293,5 @@ async function onSubmit(): Promise<void> {
 .error {
   margin: 0;
   color: var(--cshell-danger);
-}
-
-.auth-link {
-  text-align: center;
-  color: var(--cshell-accent);
-  text-decoration: none;
-  min-height: 2.75rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 </style>

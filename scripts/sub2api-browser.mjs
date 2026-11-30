@@ -805,55 +805,62 @@ async function assertNoPaidClaim(page, label) {
 
 /* ------------------------------------------- ported acceptance matrix helpers */
 
-/** Warm paper palette from web/src/styles/theme.css. */
-const palette = {
-  light: {
-    paper: 'rgb(244, 239, 230)',
-    surface: 'rgb(255, 249, 240)',
-    ink: 'rgb(44, 36, 28)',
-    accent: 'rgb(169, 94, 69)',
-  },
-  dark: {
-    paper: 'rgb(28, 24, 20)',
-    surface: 'rgb(46, 38, 31)',
-    ink: 'rgb(243, 232, 218)',
-    accent: 'rgb(220, 152, 123)',
-  },
+// WCAG relative luminance in sRGB. Composite translucent ink over the
+// measured opaque surface before computing its contrast.
+function luminance(rgb) {
+  const [r, g, b] = rgb.slice(0, 3).map((channel) => {
+    const value = channel / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/**
- * Wait for a computed surface to settle on the expected color, then assert that the
- * element is painted with it and stays inside the viewport.
- */
-async function paintedSurface(locator, theme, kind = 'surface') {
+function contrastRatio(ink, background) {
+  const alpha = ink[3] / 255
+  const paintedInk = ink.slice(0, 3).map((channel, i) => channel * alpha + background[i] * (1 - alpha))
+  const a = luminance(paintedInk)
+  const b = luminance(background)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
+/** Measure actual element paint, not the values of the theme's design tokens. */
+async function paintedSurface(locator, theme, label, { solid = false, markSelector = null } = {}) {
+  assert.ok(theme === 'light' || theme === 'dark', `${label}: expected a known theme, got ${theme}`)
   await locator.waitFor({ state: 'visible' })
-  const expected = palette[theme][kind]
-  await locator.evaluate(
-    (element, expectedColor) =>
-      new Promise((resolve, reject) => {
-        const started = performance.now()
-        const sample = () => {
-          if (getComputedStyle(element).backgroundColor === expectedColor) return resolve()
-          if (performance.now() - started > 3000) {
-            return reject(
-              new Error(
-                `computed surface never settled to ${expectedColor}; got ${getComputedStyle(element).backgroundColor}`,
-              ),
-            )
-          }
-          requestAnimationFrame(sample)
-        }
-        sample()
-      }),
-    expected,
-  )
-  const actual = await locator.evaluate((element) => {
+  const actual = await locator.evaluate((element, markSelector) => {
+    // A detached pixel converts any computed CSS color syntax to sRGB/RGBA.
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 1
+    const pixel = canvas.getContext('2d', { willReadFrequently: true })
+    const rgba = (color) => {
+      pixel.clearRect(0, 0, 1, 1)
+      pixel.fillStyle = 'transparent'
+      pixel.fillStyle = color
+      pixel.fillRect(0, 0, 1, 1)
+      return [...pixel.getImageData(0, 0, 1, 1).data]
+    }
+
     const style = getComputedStyle(element)
     const rect = element.getBoundingClientRect()
+    const mark = markSelector && element.querySelector(markSelector)
+    let markInk = null
+    if (mark) {
+      const markStyle = getComputedStyle(mark)
+      const stroke = mark.localName === 'path'
+      const visible = markStyle.display !== 'none' && markStyle.visibility === 'visible'
+      if (visible && (!stroke || parseFloat(markStyle.strokeWidth) > 0)) {
+        markInk = rgba(stroke ? markStyle.stroke : markStyle.fill)
+        markInk[3] *= Number(markStyle.opacity) * Number(stroke ? markStyle.strokeOpacity : markStyle.fillOpacity)
+      }
+    }
     return {
       background: style.backgroundColor,
+      backgroundRgba: rgba(style.backgroundColor),
+      backgroundImage: style.backgroundImage,
+      opacity: Number(style.opacity),
       color: style.color,
-      width: rect.width,
+      inkRgba: rgba(style.color),
+      markInk,
       left: rect.left,
       right: rect.right,
       top: rect.top,
@@ -861,26 +868,32 @@ async function paintedSurface(locator, theme, kind = 'surface') {
       viewportWidth: innerWidth,
       viewportHeight: innerHeight,
     }
-  })
-  assert.equal(actual.background, expected, `computed ${kind}: ${JSON.stringify(actual)}`)
-  assert.ok(actual.left >= -1 && actual.right <= actual.viewportWidth + 1, 'surface exceeds the viewport')
+  }, markSelector)
+  assert.ok(actual.backgroundRgba[3] === 255 && actual.opacity === 1, `${label}: surface is not opaque`)
+  const lightness = luminance(actual.backgroundRgba)
+  assert.ok(theme === 'light' ? lightness > 0.5 : lightness < 0.15, `${label}: ${actual.background} does not read as ${theme}`)
+  const contrast = contrastRatio(actual.inkRgba, actual.backgroundRgba)
+  assert.ok(contrast >= 4.5, `${label}: text contrast is ${contrast.toFixed(2)}:1 (expected at least 4.5:1)`)
+  assert.ok(actual.left >= -1 && actual.right <= actual.viewportWidth + 1, `${label}: surface exceeds the viewport`)
+  if (solid) assert.equal(actual.backgroundImage, 'none', `${label}: sheet is not solid`)
   return actual
 }
 
-/** Assert the workspace shell is themed, painted warm and free of overflow. */
+/** The authenticated dashboard has a textured workspace behind solid sheets. */
 async function assertWorkspaceTheme(page, theme, label) {
   await page.waitForFunction(
     (expected) => document.documentElement.dataset.theme === expected,
     theme,
     { timeout: 20_000 },
   )
-  const shell = page.locator('.cshell-user-workspace').first()
-  await shell.waitFor()
-  const painted = await paintedSurface(shell, theme, 'paper')
-  assert.equal(painted.color, palette[theme].ink, `${label}: computed workspace ink`)
+  const canvas = await paintedSurface(page.locator('.cshell-user-workspace.app-shell'), theme, `${label} canvas`)
+  assert.notEqual(canvas.backgroundImage, 'none', `${label}: workspace canvas is missing its pattern`)
+  const sheet = await paintedSurface(page.locator('section.dashboard-trend.panel'), theme, `${label} trend sheet`, { solid: true })
+  assert.notDeepEqual(sheet.backgroundRgba, canvas.backgroundRgba, `${label}: trend sheet matches the canvas paint`)
   const metrics = await assertNoOverflow(page, label)
-  return { ...metrics, ink: painted.color }
+  return { ...metrics, ink: canvas.color, canvas: canvas.background, sheet: sheet.background }
 }
+
 
 /** Seed only UI preference keys; the real session is always created by a real login. */
 async function seedPreferences(context, theme, { overwriteTheme = false } = {}) {
@@ -1079,6 +1092,28 @@ try {
             `production asset is not served from /_cshell/assets/: ${redactUrl(asset)}`,
           )
         }
+        const fonts = await page.evaluate(async () => {
+          await document.fonts.ready
+          return {
+            families: [...new Set([...document.fonts]
+              .filter((face) => face.status === 'loaded')
+              .map((face) => face.family.replace(/^['"]|['"]$/g, '')))],
+            resources: performance.getEntriesByType('resource')
+              .map(({ name }) => name)
+              .filter((name) => new URL(name).pathname.endsWith('.woff2')),
+          }
+        })
+        for (const family of ['IBM Plex Sans', 'IBM Plex Mono', 'Newsreader']) {
+          assert.ok(fonts.families.includes(family), `bundled font did not load: ${family}`)
+        }
+        assert.ok(fonts.resources.length > 0, 'guest home loaded no font resources')
+        for (const asset of fonts.resources) {
+          const url = new URL(asset)
+          assert.ok(
+            url.origin === baseOrigin && url.pathname.startsWith('/_cshell/assets/'),
+            `font is not a same-origin production asset: ${redactUrl(asset)}`,
+          )
+        }
         const metrics = await assertNoOverflow(page, 'guest home')
         await screenshot(page, 'guest-home')
         await page.reload({ waitUntil: 'domcontentloaded' })
@@ -1089,7 +1124,7 @@ try {
           0,
           'guest reload entered the workspace',
         )
-        return { assets: assets.length, metrics }
+        return { assets: assets.length, fonts: { families: fonts.families, resources: fonts.resources.length }, metrics }
       },
       page,
     )
@@ -1120,7 +1155,7 @@ try {
             { timeout: 15_000 },
           )
           assert.equal(await storageValue(publicPage, 'cshell_theme'), 'dark')
-          await paintedSurface(publicPage.locator('.cshell-public'), 'dark', 'paper')
+          const homePaint = await paintedSurface(publicPage.locator('.cshell-public'), 'dark', 'guest home')
 
           await chooseLocale(publicPage, prefs, '中文')
           await publicPage.waitForFunction(() => document.documentElement.lang === 'zh', null, {
@@ -1130,16 +1165,11 @@ try {
           const heading = (await publicPage.locator('h1').first().innerText()).trim()
           assert.ok(heading.length > 0, 'the localized heading disappeared')
 
-          // The teleported list must inherit the public portal palette, not the body default.
+          // A body-level popup must paint its own readable sheet in the active theme.
           await prefs.locator('.cshell-select__trigger').click()
           const popup = publicPage.locator('body > .cshell-select__list')
-          await popup.waitFor()
-          const popupPaint = await popup.evaluate((element) => ({
-            background: getComputedStyle(element).backgroundColor,
-            ink: getComputedStyle(element).color,
-          }))
-          assert.equal(popupPaint.background, palette.dark.surface)
-          assert.equal(popupPaint.ink, palette.dark.ink)
+          const popupPaint = await paintedSurface(popup, 'dark', 'public locale menu', { solid: true })
+          assert.notDeepEqual(popupPaint.backgroundRgba, homePaint.backgroundRgba, 'the locale menu matches the page paint')
           await popup.getByRole('option', { name: 'English' }).click()
           await popup.waitFor({ state: 'hidden' })
 
@@ -1186,12 +1216,7 @@ try {
               theme,
               'the stored theme lost to the emulated OS colour scheme',
             )
-            const painted = await paintedSurface(
-              publicPage.locator('.cshell-public'),
-              theme,
-              'paper',
-            )
-            assert.equal(painted.color, palette[theme].ink, `${device} ${theme}: computed ink`)
+            await paintedSurface(publicPage.locator('.cshell-public'), theme, `guest home ${device} ${theme}`)
             const metrics = await assertNoOverflow(publicPage, `guest home ${device} ${theme}`)
             const logo = publicPage.locator('.wordmark__logo')
             assert.ok(
@@ -1351,10 +1376,18 @@ try {
         assert.equal(await rows.count(), 3, 'the account menu must expose three menu items')
         const geometry = await menu.evaluate((element) => {
           const rect = element.getBoundingClientRect()
-          return { left: rect.left, right: rect.right, viewport: innerWidth }
+          return {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            viewportWidth: innerWidth,
+            viewportHeight: innerHeight,
+          }
         })
         assert.ok(
-          geometry.left >= -1 && geometry.right <= geometry.viewport + 1,
+          geometry.left >= -1 && geometry.right <= geometry.viewportWidth + 1 &&
+            geometry.top >= -1 && geometry.bottom <= geometry.viewportHeight + 1,
           `account menu exceeds the viewport: ${JSON.stringify(geometry)}`,
         )
         const themeButton = menu.locator('.theme-toggle__button')
@@ -1379,6 +1412,7 @@ try {
         const list = page.locator('body > .cshell-select__list')
         await list.waitFor()
         assert.ok(await menu.isVisible(), 'opening the locale list closed the account menu')
+        await screenshot(page, 'account-menu-locale-open')
         await list.dispatchEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
         await list.waitFor({ state: 'hidden' })
         assert.ok(
@@ -1431,7 +1465,7 @@ try {
         assert.ok(cells > 0, 'dashboard heatmap rendered no cells')
         const totals = await page.locator('.totals .total-card').count()
         assert.ok(totals > 0, 'dashboard totals did not render')
-        const metrics = await assertNoOverflow(page, 'dashboard')
+        const metrics = await assertWorkspaceTheme(page, 'light', 'dashboard')
         await screenshot(page, 'dashboard-stats')
         return { cells, totals, metrics }
       },
@@ -1604,11 +1638,7 @@ try {
             assert.equal(url.searchParams.get('start_date'), draftStart, `start_date: ${url.search}`)
             assert.equal(url.searchParams.get('end_date'), draftEnd, `end_date: ${url.search}`)
           }
-          const appliedText = await page
-            .locator('.applied__text')
-            .first()
-            .innerText()
-            .catch(() => '')
+          const appliedText = await page.locator('.applied').getByRole('status').innerText()
           assert.ok(
             appliedText.includes(draftStart) && appliedText.includes(draftEnd),
             `the applied range summary did not update: ${appliedText}`,
@@ -1650,18 +1680,16 @@ try {
         assert.equal(await lineButton.getAttribute('aria-pressed'), 'true')
         assert.equal(await heatmapButton.getAttribute('aria-pressed'), 'false')
 
-        const hasData = await region.locator('[role="gridcell"]').count()
-        if (hasData === 0) {
-          // Empty usage short-circuits UsageTrendChart entirely; the localized
-          // page-level empty state is the honest evidence, not chart markup.
-          await region.getByText(await usageLabel(page, 'usage.empty'), { exact: true }).waitFor({ timeout: 20_000 })
+        const svg = region.locator('svg[role="img"]')
+        const empty = region.getByText(await usageLabel(page, 'usage.empty'), { exact: true })
+        await svg.or(empty).waitFor({ timeout: 20_000 })
+        if (await empty.isVisible()) {
+          // Empty usage never mounts the chart; the visible page status is the evidence.
           report.lineChartRendered = false
           await screenshot(page, 'usage-line-empty')
           return { rendered: false, reason: 'no usage points; chart not mounted' }
         }
 
-        const svg = region.locator('svg[role="img"]')
-        await svg.waitFor({ timeout: 20_000 })
         const aria = await svg.getAttribute('aria-label')
         assert.match(
           aria,
@@ -1689,19 +1717,14 @@ try {
             await page.keyboard.press('Escape')
             await page.locator('.account-menu').waitFor({ state: 'hidden' })
           }
-          await paintedSurface(page.locator('.cshell-user-workspace').first(), theme, 'paper')
-          const expected = await page.evaluate(() => {
-            const probe = document.createElement('span')
-            probe.style.color = 'var(--cshell-accent)'
-            document.body.append(probe)
-            const color = getComputedStyle(probe).color
-            probe.remove()
-            return color
+          const paint = await paintedSurface(region, theme, `usage trend sheet (${theme})`, {
+            solid: true,
+            // A real range can have only isolated points, in which case there is no line segment.
+            markSelector: 'path.trend-chart__line, circle.trend-chart__dot',
           })
-          const stroke = await svg
-            .locator('path.trend-chart__line')
-            .evaluate((element) => getComputedStyle(element).stroke)
-          assert.equal(stroke, expected, `the line stroke does not follow the ${theme} accent token`)
+          assert.ok(paint.markInk, `the ${theme} trend chart has no painted data marks`)
+          const contrast = contrastRatio(paint.markInk, paint.backgroundRgba)
+          assert.ok(contrast >= 3, `the ${theme} trend series contrast is ${contrast.toFixed(2)}:1 (expected at least 3:1)`)
           await screenshot(page, `usage-line-${theme}`)
         }
 
@@ -1870,17 +1893,8 @@ try {
         // Ported dialog depth: a long name must not overflow the panel, the nested
         // group select must open above the dialog and Escape must peel one layer at
         // a time (list, then dialog), never both.
-        const panel = await createDialog.evaluate((element) => {
-          const rect = element.getBoundingClientRect()
-          return {
-            background: getComputedStyle(element).backgroundColor,
-            top: rect.top,
-            bottom: rect.bottom,
-            viewportHeight: innerHeight,
-          }
-        })
         const theme = await page.evaluate(() => document.documentElement.dataset.theme)
-        assert.equal(panel.background, palette[theme].surface, 'the dialog is not painted with its surface')
+        const panel = await paintedSurface(createDialog, theme, 'create key dialog', { solid: true })
         assert.ok(
           panel.top >= -1 && panel.bottom <= panel.viewportHeight + 1,
           `the dialog exceeds the viewport: ${JSON.stringify(panel)}`,
@@ -1889,8 +1903,7 @@ try {
         if ((await groupSelect.count()) > 0) {
           await groupSelect.click()
           const listbox = page.locator('body > .cshell-select__list')
-          await listbox.waitFor()
-          const listPaint = await paintedSurface(listbox, theme, 'surface')
+          const listPaint = await paintedSurface(listbox, theme, 'key group menu', { solid: true })
           assert.ok(
             listPaint.top >= -1 && listPaint.bottom <= listPaint.viewportHeight + 1,
             `the nested list exceeds the viewport: ${JSON.stringify(listPaint)}`,
@@ -2040,8 +2053,8 @@ try {
 
   /* ------------------------------------- desktop dark + tablet dark matrix */
 
-  // The warm-painted shell, section navigation and overflow gate run on two
-  // widths per theme against the real backend session captured above.
+  // The workspace paint, section navigation and overflow checks reuse the
+  // captured real session at desktop and tablet widths.
   for (const [device, width, height, theme] of [
     ['desktop', 1440, 1000, 'dark'],
     ['tablet', 820, 1180, 'dark'],
@@ -2053,7 +2066,7 @@ try {
     track(page, `${device}-${theme}`)
 
     await check(
-      `${device} ${theme}: workspace palette, locale persist and overflow`,
+      `${device} ${theme}: workspace paint, locale persist and overflow`,
       async () => {
         await page.goto(`${baseUrl}/dashboard`, { waitUntil: 'domcontentloaded' })
         await waitForWorkspace(page)
@@ -2228,8 +2241,9 @@ try {
           'zh',
           'the mobile locale did not persist across a reload',
         )
+        const dashboard = await assertWorkspaceTheme(page, 'light', 'mobile dashboard after reload')
         await screenshot(page, 'mobile-dashboard-zh-light')
-        return { metrics }
+        return { metrics, dashboard }
       },
       page,
     )

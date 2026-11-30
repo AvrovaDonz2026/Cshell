@@ -134,7 +134,7 @@ describe('UsageView logs + models', () => {
     )
   })
 
-  it('renders models summary and usage logs section', async () => {
+  it('renders the calendar controls and labelled native tables for models and logs', async () => {
     const i18n = createI18n({
       legacy: false,
       locale: 'en',
@@ -149,10 +149,20 @@ describe('UsageView logs + models', () => {
 
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Models summary')
-    expect(wrapper.text()).toContain('claude-sonnet-4-6')
-    expect(wrapper.text()).toContain('Usage logs')
-    expect(wrapper.text()).toContain('720')
+    const calendar = wrapper.get('section.panel[aria-labelledby="usage-calendar-title"]')
+    expect(calendar.get('h2#usage-calendar-title').text()).toBe(en.usage.heatmapTitle)
+    expect(calendar.findAll('[role="group"]').map((group) => group.attributes('aria-label'))).toEqual([
+      en.usage.viewLabel,
+      en.usage.scaleLabel,
+      en.usage.metricLabel,
+    ])
+
+    const models = wrapper.get('section[aria-labelledby="usage-models-title"] table.table')
+    expect(models.get('caption').text()).toBe(en.usage.modelsTitle)
+    expect(models.get('tbody tr').text()).toContain('claude-sonnet-4-6')
+    const logs = wrapper.get('section[aria-labelledby="usage-logs-title"] table.table')
+    expect(logs.get('caption').text()).toBe(en.usage.logsTitle)
+    expect(logs.get('tbody tr').text()).toContain('720')
   })
 
   function usageCalls(): string[] {

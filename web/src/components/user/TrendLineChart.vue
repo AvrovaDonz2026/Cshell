@@ -203,7 +203,7 @@ const gridlines = computed(() => {
 }
 
 .trend-chart__gridline {
-  stroke: var(--cshell-border);
+  stroke: var(--cshell-border-strong);
   stroke-width: 1;
 }
 
@@ -230,6 +230,8 @@ const gridlines = computed(() => {
   justify-content: space-between;
   gap: 0.5rem;
   font-size: var(--cshell-type-caption);
+  font-family: var(--cshell-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--cshell-text-muted);
 }
 

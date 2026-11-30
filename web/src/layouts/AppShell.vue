@@ -276,7 +276,7 @@ onBeforeUnmount(() => {
   >
     <aside class="shell-sidebar" :aria-label="t('shell.nav.label')">
       <div class="sidebar__brand">
-        <RouterLink class="brand" :to="{ name: 'dashboard' }">
+        <RouterLink class="brand" :to="{ name: 'dashboard' }" :aria-label="t('brand.name')">
           <img
             class="brand__logo"
             :src="logoUrl"
@@ -311,6 +311,7 @@ onBeforeUnmount(() => {
             :key="item.name"
             :to="{ name: item.name }"
             class="nav-link"
+            :aria-label="collapsed ? item.label : undefined"
             :title="collapsed ? item.label : undefined"
           >
             <span v-if="collapsed" class="nav-link__mono" aria-hidden="true">
@@ -405,6 +406,7 @@ onBeforeUnmount(() => {
             type="button"
             class="account-menu__trigger"
             aria-haspopup="menu"
+            :aria-label="displayName || t('shell.account.menu')"
             :aria-expanded="accountOpen"
             @click="toggleAccount"
           >
@@ -540,8 +542,6 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
   min-height: 100vh;
-  background: var(--cshell-bg);
-  color: var(--cshell-text);
   transition: grid-template-columns 0.18s ease;
 }
 
@@ -587,9 +587,9 @@ onBeforeUnmount(() => {
 }
 
 .brand__name {
-  font-size: 1.1rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-family: var(--cshell-font-serif);
+  font-size: 1.35rem;
+  font-weight: var(--cshell-weight-regular);
   white-space: nowrap;
 }
 
@@ -601,11 +601,11 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
+  width: 2.75rem;
+  height: 2.75rem;
   flex: none;
   padding: 0;
-  border: 1px solid var(--cshell-border);
+  border: 1px solid var(--cshell-control-border);
   border-radius: var(--cshell-radius-control);
   background: transparent;
   color: var(--cshell-text-muted);
@@ -638,13 +638,13 @@ onBeforeUnmount(() => {
 }
 
 .nav-group__label {
-  margin: 0 0 0.25rem;
+  margin: 0 0 0.35rem;
   padding: 0 0.6rem;
-  font-size: 0.7rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  font-family: var(--cshell-font-mono);
+  font-size: 0.75rem;
+  font-weight: var(--cshell-weight-medium);
   text-transform: uppercase;
-  color: var(--cshell-text-muted);
+  color: var(--cshell-seal);
 }
 
 .app-shell--collapsed .nav-group__label {
@@ -655,7 +655,7 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  min-height: 2.5rem;
+  min-height: var(--cshell-control-height);
   padding: 0.45rem 0.75rem;
   border-radius: var(--cshell-radius-control);
   color: var(--cshell-text-muted);
@@ -681,7 +681,6 @@ onBeforeUnmount(() => {
   bottom: 0.45rem;
   left: 0;
   width: 3px;
-  border-radius: 999px;
   background: var(--cshell-accent);
 }
 
@@ -706,9 +705,9 @@ onBeforeUnmount(() => {
 
 .app-shell--collapsed .nav-link__mono {
   display: inline-block;
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
+  font-family: var(--cshell-font-mono);
+  font-size: var(--cshell-type-caption);
+  font-weight: var(--cshell-weight-medium);
 }
 
 .sidebar__account {
@@ -755,11 +754,11 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: var(--cshell-control-height);
+  height: var(--cshell-control-height);
   margin: 0 auto;
   padding: 0;
-  border: 1px solid var(--cshell-border);
+  border: 1px solid var(--cshell-control-border);
   border-radius: var(--cshell-radius-control);
   background: var(--cshell-surface);
   color: var(--cshell-text);
@@ -774,8 +773,9 @@ onBeforeUnmount(() => {
   height: 1.9rem;
   border-radius: var(--cshell-radius-badge);
   background: var(--cshell-accent-soft);
-  color: var(--cshell-accent);
-  font-weight: 700;
+  color: var(--cshell-seal);
+  font-family: var(--cshell-font-mono);
+  font-weight: var(--cshell-weight-medium);
   font-size: 0.8rem;
 }
 
@@ -802,9 +802,8 @@ onBeforeUnmount(() => {
   gap: 1rem;
   min-height: 3.5rem;
   padding: 0.6rem 1.5rem;
-  background: var(--cshell-bg-elevated);
-  border-bottom: 1px solid var(--cshell-border);
-  backdrop-filter: blur(8px);
+  background-color: var(--cshell-bg-elevated);
+  border-block-end: 1px solid var(--cshell-border-strong);
 }
 
 .shell-header__left {
@@ -826,7 +825,7 @@ onBeforeUnmount(() => {
   width: 2.75rem;
   height: 2.75rem;
   padding: 0;
-  border: 1px solid var(--cshell-border);
+  border: 1px solid var(--cshell-control-border);
   border-radius: var(--cshell-radius-control);
   background: var(--cshell-surface);
   color: inherit;
@@ -860,9 +859,9 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
-  min-height: 2.5rem;
+  min-height: var(--cshell-control-height);
   padding: 0.3rem 0.6rem 0.3rem 0.35rem;
-  border: 1px solid var(--cshell-border);
+  border: 1px solid var(--cshell-control-border);
   border-radius: var(--cshell-radius-control);
   background: var(--cshell-surface);
   color: inherit;
@@ -877,8 +876,9 @@ onBeforeUnmount(() => {
   height: 1.9rem;
   border-radius: var(--cshell-radius-badge);
   background: var(--cshell-accent-soft);
-  color: var(--cshell-accent);
-  font-weight: 700;
+  color: var(--cshell-seal);
+  font-family: var(--cshell-font-mono);
+  font-weight: var(--cshell-weight-medium);
 }
 
 .account-menu__label {
@@ -898,10 +898,15 @@ onBeforeUnmount(() => {
   gap: 0.15rem;
   width: min(16rem, calc(100vw - 2rem));
   min-width: 0;
+  /* Leave room for the sticky header, dropdown gap, and bottom gutter. */
+  max-block-size: calc(100dvh - 5rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 0.4rem;
   border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
+  border: 1px solid var(--cshell-border-strong);
+  border-block-start: 2px solid var(--cshell-rule-strong);
+  background-color: var(--cshell-surface);
   box-shadow: var(--cshell-shadow);
 }
 
@@ -985,7 +990,7 @@ onBeforeUnmount(() => {
 
 .shell-container {
   width: 100%;
-  max-width: 72rem;
+  max-width: var(--cshell-content-width);
   margin: 0 auto;
   min-width: 0;
 }
@@ -1092,6 +1097,12 @@ onBeforeUnmount(() => {
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .app-shell {
+    transition: none;
+  }
+}
+
 @media (max-width: 560px) {
   .account-menu__label {
     display: none;
@@ -1103,14 +1114,4 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 1023px) {
-  .nav-link {
-    min-height: 44px;
-  }
-
-  .account-menu__trigger,
-  .account-menu__item {
-    min-height: 44px;
-  }
-}
 </style>
