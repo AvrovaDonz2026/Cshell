@@ -21,7 +21,7 @@ Real model inference, payment settlement, outbound email, and OAuth/Passkey prov
 After building Cshell and the independent `web/` UI:
 
 ```sh
-/home/donz/.cargo/bin/cargo build --bin cshell
+cargo build --bin cshell
 node scripts/proxy-smoke.mjs --binary target/debug/cshell --static-dir web/dist
 ```
 
@@ -32,6 +32,27 @@ This starts a local Node HTTP fixture and the real Cshell binary on ephemeral lo
 Auth layout geometry is checked by `scripts/sub2api-browser.mjs` against the production bundle served by Cshell and a real Sub2API backend. The browser acceptance job runs the `/login`, `/register`, and `/email-verify` layout matrix in English, Chinese and Russian across desktop, tablet, narrow-phone, and short-landscape viewports for both backend variants. It asserts one visible heading, centered auth content no wider than 380px, a non-overlapping brand/preferences header, and no horizontal overflow. Locale changes use the production custom select.
 
 This is a presentation check performed in the real-backend browser acceptance run; it does not mock API routes or business responses. Vitest remains backend-independent. All functional/API/browser flows use real Sub2API; there is no auth geometry test that assumes a backend is already listening at `127.0.0.1:18080`.
+
+## Local full CI matrix
+
+`scripts/ci-local.mjs` mirrors the required jobs of `.github/workflows/ci.yml` and takes a subcommand as its first positional argument. `all` (the default) runs static checks, the container image checks, the real-backend matrix, and the Bot end-to-end contract. The remaining subcommands run one slice each:
+
+- `static` — Bot unit tests against a real Redis container (`bot-real-redis-tests`), then Rust license gate, fmt, tests, a debug Cshell build for the smoke harness, proxy smoke tests, clippy, web dependency install, lint, typecheck, tests, build, the npm license gate (after the web build, mirroring CI), release artifact packaging/check, and harness unit tests.
+- `image` — container image build, plus create/export/release-contents inspection and cleanup of the temporary container and image.
+- `backends` — for each selected mode: provision an isolated real Sub2API instance (`up`), configure it through the real admin API (`configure`), register a regular test user on the upstream, start the Cshell binary on a random loopback port, assert the mismatched-email relay returns 403, then run the API integration contract (`scripts/sub2api-integration.mjs`) and the Chromium browser gate (`scripts/sub2api-browser.mjs`). With no `--mode`, both `baseline-source` and `latest-image` run; `--mode=<name>` selects a single one.
+- `bot` — the Bot end-to-end contract described in the next section.
+- `status` — prints a JSON document (container engine, engine version, and the list of leftover `cshell-*` containers from previous runs).
+- `cleanup` — force-removes leftover `cshell-*` containers, volumes, and networks; fails if any leftovers remain.
+
+Useful options: `--engine=docker|podman` (auto-detected when omitted, with Podman used when Docker is unavailable; `CONTAINER_ENGINE` also overrides auto-detection), `--mode=baseline-source|latest-image` (a single value, last one wins; selects the backend mode for `backends` and `bot`), and `--checks=<name1>,<name2>` to rerun only the named `static` phases by their exact phase names (for example `--checks=rust-fmt,web-build` after fixing formatting or web code). Reports, per-backend manifests, browser artifacts, Cshell logs, and sanitized stage output are written under `artifacts/ci-local/<run-id>/`; the main report is `report.json` there, and each backend mode adds `<mode>.manifest.json`. Playwright Chromium must already be installed (`pnpm --dir web exec playwright install chromium`). Runtime services and temporary containers are cleaned up after each backend; credentials are generated locally unless CI-style test values are supplied in the environment. The source baseline build and Chromium run can take several minutes.
+
+Note the npm license gate runs after the web build (mirroring CI), so it inspects the dependency closure of the production build.
+
+## Bot end-to-end contract (local)
+
+`scripts/bot-local-e2e.mjs` (also runnable via `node scripts/ci-local.mjs bot`) exercises the Telegram binding feature against fully real components: a real Sub2API upstream (latest image by default, `BOT_E2E_SUB2API_MODE=baseline-source` to override), the real Cshell binary and its authenticated `/bot/v1/bindings/code` relay, the real Bot HTTP binding server, and a dedicated password-protected Redis vault container started the same way `compose.example.yml` does. Only the Telegram transport is simulated: updates are injected through `handleUpdate` and outgoing messages are recorded in memory, so no `TELEGRAM_BOT_TOKEN` and no Telegram network traffic is involved.
+
+The contract verifies that an unauthenticated relay request is rejected with 401, a mismatched email is rejected with 403 before reaching the Bot service, an attacker-supplied `sub2api_user_id` is ignored in favor of the verified upstream profile id, binding succeeds via `/start <code>`, two bound users only see their own account data, an expired access token triggers exactly one upstream refresh under concurrent `/account` requests without unbinding, the 72-hour absolute TTL removes the session and chat mappings atomically, and `/unbind` deletes the encrypted session and both mapping keys. The debug Cshell binary and `web/dist` must already be built (for example via `node scripts/ci-local.mjs static`). Set `BOT_E2E_KEEP=1` to keep the Redis vault container for inspection. Every secret is sanitized before it reaches stdout/stderr or the JSON report, which lands at `/tmp/bot-local-e2e-*/report.json`.
 
 ## Real-backend browser gate
 

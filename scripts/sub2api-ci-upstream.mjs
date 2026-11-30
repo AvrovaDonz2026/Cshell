@@ -12,7 +12,7 @@
 // and a single sanitized JSON document on stdout. Human-readable progress goes to
 // stderr so stdout stays machine-readable.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -273,7 +273,36 @@ export function containerEngine(env = process.env) {
   throw new Error('no container engine available; set CONTAINER_ENGINE=docker or podman');
 }
 
-function runEngine(engine, args, { allowFailure = false, timeoutMs = 0, quiet = false } = {}) {
+function runEngine(engine, args, { allowFailure = false, timeoutMs = 0, quiet = false, onLine = null } = {}) {
+  // Builds stream large progress output; spawnSync would buffer all of it in memory
+  // and report a truncated error. Stream stdout through the logger instead.
+  if (onLine) {
+    const child = spawn(engine, args, { cwd: process.cwd(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const drain = stream => {
+      let buffer = '';
+      stream.setEncoding('utf8');
+      stream.on('data', chunk => {
+        buffer += chunk;
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) if (line.trim()) onLine(line.trim());
+      });
+      return new Promise(resolve => stream.on('end', () => resolve(buffer + (buffer ? '\n' : ''))));
+    };
+    const stdout = drain(child.stdout);
+    const stderr = drain(child.stderr);
+    return new Promise(resolve => {
+      child.once('close', status => {
+        Promise.all([stdout, stderr]).then(([outBuffer, errBuffer]) => {
+          const result = { status, stdout: outBuffer, stderr: errBuffer };
+          if (status !== 0 && !allowFailure) {
+            throw new Error(`${engine} ${args[0]} exited ${status}: ${sanitize(`${outBuffer}${errBuffer}`).slice(-2000)}`);
+          }
+          resolve(result);
+        });
+      });
+    });
+  }
   const result = spawnSync(engine, args, {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -437,7 +466,9 @@ async function buildBaselineImage({ engine, sourceDir, commit, nodeOptions, timi
   const tag = baselineImageTag(commit);
   const started = Date.now();
   const [binary, ...args] = buildCommand({ engine, dockerfile: patchedPath, context: sourceDir, tag, nodeOptions });
-  runEngine(binary, args, { timeoutMs: 30 * 60 * 1000 });
+  // Stream build progress so large baseline builds stay visible and do not blow up
+  // the in-memory output buffer that spawnSync would need.
+  await runEngine(binary, args, { timeoutMs: 30 * 60 * 1000, onLine: line => log(`build ${line}`) });
   timings.buildMs = Date.now() - started;
   return { tag, imageReference: tag, dockerfile: patchedPath, nodeOptions, buildMs: timings.buildMs };
 }
@@ -645,7 +676,7 @@ async function provision({
   return { created, health, upstreamUrl, hostPort };
 }
 
-async function commandResolve(options, env) {
+export async function commandResolve(options, env) {
   const mode = options.mode || env.SUB2API_MODE || 'baseline-source';
   const started = Date.now();
   if (mode === 'latest-image') {
@@ -676,7 +707,7 @@ async function commandResolve(options, env) {
   };
 }
 
-async function commandUp(options, env) {
+export async function commandUp(options, env) {
   const totalStarted = Date.now();
   const mode = options.mode || env.SUB2API_MODE || 'baseline-source';
   if (mode !== 'baseline-source' && mode !== 'latest-image') throw new Error(`unknown mode: ${mode}`);
@@ -816,7 +847,7 @@ async function cleanupResources(engine, names, { keepData = false } = {}) {
   return { removed, dataVolumeRemoved, dbDataVolumeRemoved, dataVolumeKept: Boolean(names.dataVolume) && keepData };
 }
 
-async function commandDown(options, env) {
+export async function commandDown(options, env) {
   const manifestPath = resolve(options.manifest || defaultManifestPath(env));
   const manifest = await readManifestFile(manifestPath);
   const engine = containerEngine(env);
@@ -888,7 +919,7 @@ function envelopeData(result) {
   return result.body?.data ?? null;
 }
 
-async function commandConfigure(options, env) {
+export async function commandConfigure(options, env) {
   const started = Date.now();
   const manifestPath = resolve(options.manifest || defaultManifestPath(env));
   const manifest = await readManifestFile(manifestPath);

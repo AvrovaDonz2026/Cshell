@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     Router,
-    body::Body,
+    body::{Body, to_bytes},
     extract::{ConnectInfo, Request, State},
     http::{Method, Response, StatusCode, Uri, Version, header},
     response::IntoResponse,
@@ -129,6 +129,7 @@ async fn dispatch(
             "spa",
             ui::serve(&app.config.static_dir, request, "index.html", true).await,
         ),
+        path if path.starts_with("/bot/") => ("bot", bot_route(&app, request).await),
         _ => ("proxy", proxy(&app, peer, request, ws).await),
     };
     tracing::info!(
@@ -138,6 +139,134 @@ async fn dispatch(
         "response headers"
     );
     response
+}
+
+async fn bot_route(app: &App, request: Request) -> Response<Body> {
+    let Some(bot_origin) = &app.config.bot_api else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if request.method() != Method::POST || request.uri().path() != "/bot/v1/bindings/code" {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (parts, request_body) = request.into_parts();
+    let authorization = parts.headers.get(header::AUTHORIZATION).cloned();
+    let body_bytes = match to_bytes(request_body, 4096).await {
+        Ok(bytes) => bytes,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+    let Ok(browser_body) = serde_json::from_slice::<serde_json::Value>(&body_bytes) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let (Some(email), Some(password), Some(telegram_chat_id)) = (
+        browser_body.get("email").and_then(|v| v.as_str()),
+        browser_body.get("password").and_then(|v| v.as_str()),
+        browser_body
+            .get("telegram_chat_id")
+            .and_then(|v| v.as_str()),
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if email.len() > 320
+        || password.is_empty()
+        || password.len() > 1024
+        || !valid_telegram_chat_id(telegram_chat_id)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let Some(auth) = authorization
+        .as_ref()
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    if auth.is_empty() || auth.len() > 8192 {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let profile_uri = match upstream_uri(app, "/api/v1/user/profile") {
+        Ok(uri) => uri,
+        Err(_) => return bad_gateway(),
+    };
+    let mut profile_request = Request::get(profile_uri);
+    profile_request.headers_mut().unwrap().insert(
+        header::AUTHORIZATION,
+        format!("Bearer {auth}").parse().unwrap(),
+    );
+    let Ok(profile_response) = app
+        .client
+        .request(profile_request.body(Body::empty()).unwrap())
+        .await
+    else {
+        return bad_gateway();
+    };
+    if profile_response.status() == StatusCode::UNAUTHORIZED
+        || profile_response.status() == StatusCode::FORBIDDEN
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if !profile_response.status().is_success() {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let Ok(bytes) = to_bytes(Body::new(profile_response.into_body()), 64 * 1024).await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let Ok(envelope) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    if envelope.get("code").and_then(|v| v.as_i64()) != Some(0) {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let Some(user) = envelope.get("data") else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let Some(id) = user.get("id").and_then(|v| v.as_i64()) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let Some(verified_email) = user.get("email").and_then(|v| v.as_str()) else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    if !verified_email.eq_ignore_ascii_case(email) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = serde_json::json!({"sub2api_user_id": id, "email": verified_email, "password": password, "telegram_chat_id": telegram_chat_id}).to_string();
+    let path = "/v1/bindings/code";
+    let uri = match Uri::builder()
+        .scheme(bot_origin.scheme.clone())
+        .authority(bot_origin.authority.clone())
+        .path_and_query(path)
+        .build()
+    {
+        Ok(uri) => uri,
+        Err(_) => return bad_gateway(),
+    };
+    let mut forwarded = Request::post(uri);
+    forwarded
+        .headers_mut()
+        .unwrap()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    if let Some(token) = &app.config.bot_internal_token {
+        forwarded.headers_mut().unwrap().insert(
+            header::AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+    }
+    let relay_request = forwarded.body(Body::from(body)).unwrap();
+    match app.client.request(relay_request).await {
+        Ok(mut response) => {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            response.headers_mut().remove(header::SET_COOKIE);
+            response.map(Body::new)
+        }
+        Err(_) => bad_gateway(),
+    }
+}
+
+fn valid_telegram_chat_id(value: &str) -> bool {
+    (1..=16).contains(&value.len())
+        && !value.starts_with('0')
+        && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn upstream_uri(app: &App, path_and_query: &str) -> Result<Uri, axum::http::Error> {

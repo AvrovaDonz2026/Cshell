@@ -123,6 +123,42 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  bot-tests:
+    name: Bot tests (real Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: bot
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      BOT_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: bot/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test with disposable real Redis
+        run: npm test
+
   harness-tests:
     name: Harness unit tests
     runs-on: ubuntu-latest
@@ -488,6 +524,7 @@ jobs:
       - rust
       - web
       - harness-tests
+      - bot-tests
       - proxy-smoke
       - docker
       - sub2api-integration

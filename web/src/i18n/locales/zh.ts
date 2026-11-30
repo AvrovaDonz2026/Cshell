@@ -336,6 +336,15 @@ export default {
     newPassword: '新密码',
     saved: '已保存',
     passwordChanged: '密码已更新',
+    telegramTitle: 'Telegram 账户查询 Bot',
+    telegramCaption: '先在与 Bot 的私聊中发送不带验证码的 /start，再填写它显示的聊天 ID。验证码只能在该私聊中使用。',
+    telegramChatIdLabel: 'Telegram 私聊 ID',
+    telegramPasswordLabel: '请重新输入账户密码，为 Bot 单独授权最长 72 小时的会话。',
+    telegramGenerate: '生成一次性验证码',
+    telegramCodeReady: '在同一私聊中发送 /start 验证码，使用上方生成的验证码完成绑定。',
+    telegramCodeExpires: '{seconds} 秒后过期。',
+    telegramCopied: '验证码已复制。',
+    telegramCopyFailed: '无法复制验证码，请手动选择并复制。'
   },
   subscriptions: {
     subtitle: '当前账户的套餐及其到期时间。',
