@@ -20,3 +20,9 @@
 
 # Local real-backend loop state: generated credentials live here. Never commit.
 /artifacts/local-real/
+
+# Local CI reports, browser evidence, and release artifacts are machine-generated.
+/artifacts/
+
+# Bot dependencies are installed locally; only source is tracked.
+/bot/node_modules/

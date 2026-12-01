@@ -64,12 +64,11 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   skipRefresh?: boolean
 }
 
-export async function apiRequest<T>(
-  path: string,
+async function requestJson(
+  url: string,
   options: RequestOptions = {},
-): Promise<T> {
+): Promise<unknown> {
   const { body, auth = true, skipRefresh = false, headers, ...init } = options
-  const url = path.startsWith('http') ? path : `${API_PREFIX}${path}`
 
   const requestHeaders = new Headers(headers)
   if (!requestHeaders.has('Accept')) {
@@ -92,7 +91,7 @@ export async function apiRequest<T>(
   if (response.status === 401 && auth && !skipRefresh) {
     const nextToken = await tryRefresh()
     if (nextToken) {
-      return apiRequest<T>(path, { ...options, skipRefresh: true })
+      return requestJson(url, { ...options, skipRefresh: true })
     }
     clearSession()
     throw new ApiError('Unauthorized', 401, 401)
@@ -112,7 +111,22 @@ export async function apiRequest<T>(
     throw new ApiError(message, code, response.status)
   }
 
-  return unwrapEnvelope<T>(payload)
+  return payload
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  const url = path.startsWith('http') ? path : `${API_PREFIX}${path}`
+  return unwrapEnvelope<T>(await requestJson(url, options))
+}
+
+export async function rootApiRequest<T>(
+  path: string,
+  options: RequestOptions = {},
+): Promise<T> {
+  return (await requestJson(path, options)) as T
 }
 
 export async function refreshTokens(refreshToken: string): Promise<AuthPayload> {

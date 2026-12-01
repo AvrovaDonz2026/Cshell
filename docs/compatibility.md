@@ -188,7 +188,8 @@ rust ─┬─> proxy-smoke ─┐
 web ──┤                │
       ├─> sub2api-integration [baseline-source, latest-image] ──┤
       └─> sub2api-browser     [baseline-source, latest-image] ──┘
-harness-tests ─────────────────────────────────────────────────┘
+harness-tests ─────────────────────────────────────────────────┤
+bot-tests ─────────────────────────────────────────────────────┘
 ```
 
 `rust` 上传 `target/debug/cshell`，`web` 上传 `web/dist`；两个真实后端 job 下载后用同一二进制、
@@ -237,3 +238,8 @@ CI 的真实后端功能浏览器测试仅由 `scripts/sub2api-browser.mjs` 执�
 填写真实环境结果，保留日期、Cshell commit、Sub2API 版本（固定 commit 或解析到的 digest）、
 入口域名和沙箱/生产标识。把“通过”限定为实际执行过的项；未运行的项写“未验证”，不要以 mock
 结果替代 live 结果。
+
+
+## Local shared CI runner
+
+`node scripts/ci-local.mjs` mirrors the required jobs of `.github/workflows/ci.yml` and takes a subcommand as its first positional argument: `all` (default; static checks, image, backends, bot), `static`, `image`, `backends`, `bot`, `status`, and `cleanup`. Without `--mode`, the backend matrix runs pinned `baseline-source` and digest-resolved `latest-image`; `--mode=<name>` narrows it to one (single value, last one wins; it also selects the mode for `bot`). `--engine=docker|podman` selects the container engine (auto-detected when omitted, Podman when Docker is absent), and `--checks=<names>` reruns only named `static` phases. Sanitized reports, per-backend manifests, browser artifacts, and stage output are stored beneath `artifacts/ci-local/<run-id>/`; see `docs/validation.md` for the full subcommand and Bot end-to-end contract description.

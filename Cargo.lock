@@ -273,6 +273,7 @@ dependencies = [
  "percent-encoding",
  "reqwest",
  "rustls",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-tungstenite",

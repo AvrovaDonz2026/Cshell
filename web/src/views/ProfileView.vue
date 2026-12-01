@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { fetchProfile, updatePassword, updateProfile } from '@/api/user'
+import { createTelegramBindingCode, fetchProfile, updatePassword, updateProfile } from '@/api/user'
 import type { User } from '@/api/types'
 import { ApiError } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
@@ -22,6 +22,15 @@ const saving = ref(false)
 const changingPassword = ref(false)
 const error = ref('')
 const message = ref('')
+const telegramCode = ref('')
+const telegramChatId = ref('')
+const telegramPassword = ref('')
+
+const telegramCodeExpires = ref(0)
+const creatingTelegramCode = ref(false)
+const telegramError = ref('')
+const telegramMessage = ref('')
+const telegramChatIdValid = computed(() => /^[1-9][0-9]{0,15}$/.test(telegramChatId.value))
 
 async function load(): Promise<void> {
   loading.value = true
@@ -36,6 +45,40 @@ async function load(): Promise<void> {
         : t('common.error')
   } finally {
     loading.value = false
+  }
+}
+
+async function onCreateTelegramCode(): Promise<void> {
+  if (!profile.value || !telegramChatIdValid.value || !telegramPassword.value || creatingTelegramCode.value) return
+  creatingTelegramCode.value = true
+  telegramError.value = ''
+  telegramMessage.value = ''
+  telegramCode.value = ''
+  try {
+    const password = telegramPassword.value
+    telegramPassword.value = ''
+    const result = await createTelegramBindingCode({
+      telegram_chat_id: telegramChatId.value,
+      email: profile.value.email,
+      password,
+    })
+    telegramCode.value = result.code
+    telegramCodeExpires.value = result.expires_in
+    telegramMessage.value = t('profile.telegramCodeReady')
+  } catch (err) {
+    telegramError.value = err instanceof Error ? err.message : t('common.error')
+  } finally {
+    creatingTelegramCode.value = false
+  }
+}
+
+async function onCopyTelegramCode(): Promise<void> {
+  telegramError.value = ''
+  try {
+    await navigator.clipboard.writeText(telegramCode.value)
+    telegramMessage.value = t('profile.telegramCopied')
+  } catch {
+    telegramError.value = t('profile.telegramCopyFailed')
   }
 }
 
@@ -133,6 +176,50 @@ onMounted(() => {
 
         <PanelCard
           as="form"
+          :title="t('profile.telegramTitle')"
+          title-id="telegram-binding-title"
+          @submit.prevent="onCreateTelegramCode"
+        >
+          <p id="telegram-binding-caption" class="telegram-caption">{{ t('profile.telegramCaption') }}</p>
+          <label class="field">
+            <span class="caption">{{ t('profile.telegramChatIdLabel') }}</span>
+            <Input
+              id="telegram-chat-id"
+              v-model="telegramChatId"
+              inputmode="numeric"
+              pattern="[1-9][0-9]{0,15}"
+              maxlength="16"
+              autocomplete="off"
+              aria-describedby="telegram-binding-caption"
+              :disabled="creatingTelegramCode"
+              required
+            />
+          </label>
+          <label class="field">
+            <span class="caption">{{ t('profile.telegramPasswordLabel') }}</span>
+            <Input
+              id="telegram-password"
+              v-model="telegramPassword"
+              type="password"
+              autocomplete="current-password"
+              :disabled="creatingTelegramCode"
+              required
+            />
+          </label>
+          <div v-if="telegramCode" class="telegram-code" role="status">{{ telegramCode }}</div>
+          <p v-if="telegramCode" class="telegram-caption">{{ t('profile.telegramCodeExpires', { seconds: telegramCodeExpires }) }}</p>
+          <p v-if="telegramError" class="telegram-error" role="alert">{{ telegramError }}</p>
+          <p v-if="telegramMessage" class="profile-success" role="status">{{ telegramMessage }}</p>
+          <div class="form-actions">
+            <Button type="submit" :disabled="creatingTelegramCode || !telegramChatIdValid || !telegramPassword">
+              {{ creatingTelegramCode ? t('common.loading') : t('profile.telegramGenerate') }}
+            </Button>
+            <Button v-if="telegramCode" type="button" variant="secondary" @click="onCopyTelegramCode">{{ t('keys.copy') }}</Button>
+          </div>
+        </PanelCard>
+
+        <PanelCard
+          as="form"
           :title="t('profile.changePassword')"
           :description="t('profile.changePasswordCaption')"
           @submit.prevent="onChangePassword"
@@ -193,6 +280,10 @@ onMounted(() => {
 
 .form-actions {
   justify-self: end;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--cshell-space-2);
 }
 
 .facts {
@@ -214,6 +305,23 @@ onMounted(() => {
 .fact__value {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.telegram-code {
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.telegram-caption {
+  margin: 0;
+  color: var(--cshell-text-muted);
+  font-size: var(--cshell-type-small);
+}
+
+.telegram-error {
+  margin: 0;
+  color: var(--cshell-danger);
 }
 
 .profile-success {

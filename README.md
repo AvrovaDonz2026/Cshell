@@ -1,6 +1,6 @@
 # Cshell
 
-Cshell 是部署在 [Sub2API](https://github.com/Wei-Shaw/sub2api) 前面的 Rust 反向代理与独立 Vue 用户界面。兼容基线仍为固定提交 [`2af3f1e`](https://github.com/Wei-Shaw/sub2api/tree/2af3f1e15c98c893a89255a037f551046883b8c0)：`web/` 是为本项目编写的原创用户 SPA，通过同源 `/api/v1` 调用独立部署的 Sub2API；用户、权限、余额、支付、会话和持久化数据均由 Sub2API 管理，Cshell 不需要数据库、Redis 或独立账号。
+Cshell 是部署在 [Sub2API](https://github.com/Wei-Shaw/sub2api) 前面的 Rust 反向代理与独立 Vue 用户界面，可选附带独立 Telegram 账户查询 Bot。兼容基线仍为固定提交 [`2af3f1e`](https://github.com/Wei-Shaw/sub2api/tree/2af3f1e15c98c893a89255a037f551046883b8c0)：`web/` 是为本项目编写的原创用户 SPA，通过同源 `/api/v1` 调用独立部署的 Sub2API；用户、权限、余额、支付、会话和持久化数据均由 Sub2API 管理，Cshell 不需要数据库、Redis 或独立账号。
 
 Cshell 只在明确允许的页面路径返回新版界面，构建资源位于 `/_cshell/`。原版管理后台 `/admin`、初始化向导 `/setup`、API、模型网关及其他路径均交给固定的 Sub2API 实例处理。上游需要提供原版内嵌前端，才能访问原版管理后台和初始化向导。
 
@@ -8,7 +8,7 @@ API 形状与素材分类见 [docs/api-contracts.md](docs/api-contracts.md) 与 
 
 ## Docker Compose
 
-先准备已运行的 Sub2API；示例只启动 Cshell。将示例配置复制为 `.env`，并按下述网络方式设置上游地址。
+先准备已运行的 Sub2API；Compose 示例启动 Cshell、Telegram Bot 及 Bot 专用 Redis（Sub2API 本身仍需单独部署）。将示例配置复制为 `.env`，并按下述网络方式设置上游地址。
 
 ```sh
 cp .env.example .env
@@ -17,6 +17,10 @@ docker compose -f compose.example.yml up --build -d
 curl -fsS http://127.0.0.1:8080/_cshell/health
 curl -fsS http://127.0.0.1:8080/_cshell/ready
 ```
+
+设置 `.env` 中的 `TELEGRAM_BOT_TOKEN`、`BOT_TOKEN_ENCRYPTION_KEY`、`BOT_REDIS_PASSWORD` 和 `BOT_INTERNAL_AUTH_TOKEN` 后启动。Compose 仅把显式列出的配置传给 Cshell，不会把整个 `.env` 注入容器；Telegram token、Redis 密码和会话加密密钥只进入对应的 Bot/Redis 服务，Cshell 仅持有内部 relay token。加密密钥必须是仅 Bot 可见的 base64 32 字节随机值。Redis 以非 root 用户运行，只加入 Bot 专用内部 vault 网络；Cshell 与 Bot 通过另一个内部 relay 网络通信，不复用 Sub2API Redis。已有 Redis 数据卷必须允许镜像内的 `redis` 用户写入。
+
+用户先在与 Bot 的私聊中发送不带验证码的 `/start`，再在“个人资料”填写它显示的聊天 ID 并重新输入账户密码，生成一次性验证码。回到同一私聊发送 `/start 验证码` 完成绑定；验证码只能由指定私聊兑换，默认 600 秒失效，可用 `BOT_CODE_TTL_SECONDS` 调整。绑定后用 `/account` 查询脱敏账户摘要，`/unbind` 解绑。Bot 使用密码执行一次独立登录，只保存加密 token，绝对期限最长 72 小时，过期或解绑后删除；浏览器 refresh token 不会共享。
 
 - **Sub2API 运行在宿主机**：`SUB2API_UPSTREAM=http://host.docker.internal:8081` 是示例，替换端口。Compose 用 Linux Docker 的 `host-gateway` 映射提供这个地址。上游监听地址必须可从容器网桥到达；仅在宿主机的 `127.0.0.1` 监听的服务对容器不可达。限制防火墙访问范围，避免为了连容器而直接开放上游到公网。
 - **Sub2API 运行在另一组容器**：设置 `CSHELL_NETWORK_EXTERNAL=true`，把 `CSHELL_NETWORK` 设置为现有共享网络的实际名称。若上游容器在该网络上的 DNS 别名为 `sub2api`、容器端口为 `8080`，设置 `SUB2API_UPSTREAM=http://sub2api:8080`。无需把上游端口发布到宿主机；这里用容器端口。
@@ -68,7 +72,7 @@ node scripts/cshell-local-real.mjs reset  # 停服务并清空数据库卷
 
 页面通过同源 `/api/v1` 与 Sub2API 通信。上游前端在浏览器 `localStorage` 保存 access token、refresh token 和用户信息，并用 `Authorization: Bearer …` 调用 API；部分流程还使用 `sessionStorage` 或上游 Cookie。新版界面与原版后台同源时共享该浏览器存储，但管理员权限仍由上游判定。迁移到新域名不会迁移旧站点的浏览器会话，用户通常需要重新登录。
 
-所有用户业务都由 Sub2API API 完成：注册、登录、OAuth、用户资料、API Key 管理、模型广场、用量、订阅、余额充值、订单核验、兑换码和支付回调分别通过上游 `/api/v1/*` 接口处理。Cshell 不创建或修改这些业务数据，也不保存本地数据库、Redis、支付订单或账号状态；浏览器只访问 Cshell 的同源路径，由 Rust 代理原样转发到 `SUB2API_UPSTREAM`。`/v1/*` 则是同一上游的 AI 网关路径，支持流式响应和 WebSocket 透传。
+所有用户业务都由 Sub2API API 完成：注册、登录、OAuth、用户资料、API Key 管理、模型广场、用量、订阅、余额充值、订单核验、兑换码和支付回调分别通过上游 `/api/v1/*` 接口处理。Telegram Bot 是独立可选服务，其绑定入口是 Cshell 同源 `/bot/v1/bindings/code`，绑定/限流状态存于专用 Redis，不改变 Cshell 无数据库/Redis 的架构。Cshell 不创建或修改这些上游业务数据，也不保存本地数据库、Redis、支付订单或账号状态；浏览器通过 Cshell 的同源路径访问固定的 `SUB2API_UPSTREAM`，Bot 绑定入口由 Rust 验证当前用户后转给 Bot。`/v1/*` 则是同一上游的 AI 网关路径，支持流式响应和 WebSocket 透传。
 
 生产应使用专用 HTTPS 域名，不要与不受信任的应用共用 origin。代理或日志系统不要记录 Authorization、Cookie、支付/身份回调内容或带凭据的查询字符串。不要把会话令牌、API 密钥或支付密钥放进 `VITE_*`；这些值可进入浏览器包。
 
@@ -93,6 +97,7 @@ GitHub Actions 在推送到 `main`、pull request、每日定时（`17 4 * * *`�
 分层如下：
 
 - **基础检查**：Rust 1.93.0 的 fmt / Clippy / test（`RUSTFLAGS=-D warnings`，`--locked`），Node.js 24 + pnpm 10.11.0 的 `web/` lint / typecheck / test / 生产构建与发布产物校验，CI 脚本的 `node --check` 与 `node --test`（含 `scripts/cshell-local-real.test.mjs`），代理冒烟测试，以及不推送的 Docker 镜像构建与镜像内容检查。
+- **Bot 必需检查**：`bot-tests` 使用 Node.js 24、`npm ci` 和 `npm test`，连接 GitHub Actions 临时 Redis 7 service；显式设置 `BOT_TEST_REDIS_URL`，不允许因缺少本地容器引擎而跳过真实 Redis 用例，并纳入 `ci-required`。
 - **真实后端双版本兼容性**：`sub2api-integration` 与 `sub2api-browser` 各有两个矩阵项，`baseline-source` 用固定提交 `2af3f1e15c98c893a89255a037f551046883b8c0` 构建，`latest-image` 每轮解析 `docker.io/weishaw/sub2api:latest` 的 linux/amd64 digest 并用 `image@sha256:…` 启动。`fail-fast: false`，两组都跑同一套契约。
 - **聚合门槛**：`ci-required` 使用 `if: always()`，任一依赖 job 不是 `success`（含 `failure`、`cancelled`、`skipped`）即失败。把 `ci-required` 配为分支保护的必需检查；工作流不自行修改分支保护。
 
