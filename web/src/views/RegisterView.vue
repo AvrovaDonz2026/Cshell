@@ -1,14 +1,28 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { ApiError } from '@/api/types'
 import AuthSplit from '@/components/AuthSplit.vue'
 import Button from '@/components/primitives/Button.vue'
 import CaptchaField from '@/components/primitives/CaptchaField.vue'
+import Dialog from '@/components/primitives/Dialog.vue'
 import Input from '@/components/primitives/Input.vue'
 import { redirectAdminToUpstream } from '@/lib/adminRedirect'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
+
+type SignupStep = 'sendCode' | 'register'
+type SignupFailureReason =
+  | 'emailExists'
+  | 'rateLimited'
+  | 'verifyRateLimited'
+  | 'serviceUnavailable'
+  | 'checkEmail'
+  | 'checkDetails'
+  | 'checkVerificationCode'
+  | 'networkError'
+  | 'tryAgain'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -24,6 +38,8 @@ const captchaToken = ref('')
 const captchaError = ref('')
 const invitationCode = ref('')
 const error = ref('')
+const registerForm = ref<HTMLFormElement | null>(null)
+const signupFailure = ref<{ step: SignupStep; reason: SignupFailureReason } | null>(null)
 const pending = ref(false)
 const sendingCode = ref(false)
 const codeSent = ref(false)
@@ -64,6 +80,39 @@ function onCaptchaToken(token: string): void {
   if (token) captchaError.value = ''
 }
 
+function showSignupFailure(step: SignupStep, cause: unknown): void {
+  const status = cause instanceof ApiError ? cause.status : 0
+  let reason: SignupFailureReason = 'tryAgain'
+  if (status === 409) reason = 'emailExists'
+  else if (status === 429) {
+    reason = step === 'register' && settings.emailVerifyRequired ? 'verifyRateLimited' : 'rateLimited'
+  } else if (status >= 500) reason = 'serviceUnavailable'
+  else if (status === 400 || status === 422) {
+    if (step === 'sendCode') reason = 'checkEmail'
+    else reason = settings.emailVerifyRequired ? 'checkVerificationCode' : 'checkDetails'
+  } else if (cause instanceof TypeError) reason = 'networkError'
+  signupFailure.value = { step, reason }
+}
+
+async function closeSignupFailure(): Promise<void> {
+  const reason = signupFailure.value?.reason
+  signupFailure.value = null
+  await nextTick()
+  const form = registerForm.value
+  if (!form || signupFailure.value) return
+
+  if (reason === 'checkVerificationCode' || reason === 'verifyRateLimited') {
+    const code = form.querySelector<HTMLInputElement>('input[autocomplete="one-time-code"]')
+    if (code) {
+      code.focus()
+      return
+    }
+  }
+  if (reason === 'emailExists' || reason === 'checkEmail' || !form.contains(document.activeElement)) {
+    form.querySelector<HTMLInputElement>('input[type="email"]')?.focus()
+  }
+}
+
 async function sendCode(): Promise<void> {
   error.value = ''
   if (!email.value) {
@@ -79,7 +128,7 @@ async function sendCode(): Promise<void> {
     countdownTimer = setInterval(() => { countdown.value = Math.max(0, countdown.value - 1); if (!countdown.value) clearInterval(countdownTimer) }, 1000)
     codeSent.value = true
   } catch (err) {
-    error.value = err instanceof Error ? err.message : t('auth.sendCodeFailed')
+    showSignupFailure('sendCode', err)
   } finally {
     sendingCode.value = false
     captchaToken.value = ''
@@ -88,6 +137,7 @@ async function sendCode(): Promise<void> {
 }
 
 async function onSubmit(): Promise<void> {
+  if (pending.value) return
   error.value = ''
   if (!settings.settingsReady) {
     error.value = t('auth.settingsUnavailable')
@@ -124,7 +174,7 @@ async function onSubmit(): Promise<void> {
     }
     await router.replace({ name: 'dashboard' })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Registration failed'
+    showSignupFailure('register', err)
   } finally {
     pending.value = false
     captchaToken.value = ''
@@ -172,6 +222,7 @@ async function onSubmit(): Promise<void> {
 
       <form
         v-else
+        ref="registerForm"
         class="auth-form"
         @submit.prevent="onSubmit"
       >
@@ -259,6 +310,43 @@ async function onSubmit(): Promise<void> {
       </RouterLink>
     </div>
   </AuthSplit>
+
+  <Dialog
+    v-if="signupFailure"
+    open
+    labelled-by="signup-failure-title"
+    @close="closeSignupFailure"
+  >
+    <template #header>
+      <h2 id="signup-failure-title" class="signup-failure-title">
+        {{ t(signupFailure.reason === 'emailExists'
+          ? 'auth.signupFailure.emailExistsTitle'
+          : `auth.signupFailure.${signupFailure.step}Title`) }}
+      </h2>
+    </template>
+    <p id="signup-failure-message" class="signup-failure-message">
+      {{ t(`auth.signupFailure.${signupFailure.reason}`) }}
+    </p>
+    <template #footer>
+      <Button
+        class="signup-failure-action"
+        variant="secondary"
+        size="auth"
+        aria-describedby="signup-failure-message"
+        @click="closeSignupFailure"
+      >
+        {{ t('auth.signupFailure.backToEdit') }}
+      </Button>
+      <Button
+        v-if="signupFailure.reason === 'emailExists'"
+        class="signup-failure-action"
+        size="auth"
+        @click="router.push({ name: 'login' })"
+      >
+        {{ t('auth.signupFailure.goToSignIn') }}
+      </Button>
+    </template>
+  </Dialog>
 </template>
 
 <style scoped>
@@ -293,5 +381,40 @@ async function onSubmit(): Promise<void> {
 .error {
   margin: 0;
   color: var(--cshell-danger);
+}
+
+:global(.cshell-dialog:has(.signup-failure-title)) {
+  display: block;
+  width: min(100%, 38rem);
+  overflow: auto;
+  border-block-start: 0.45rem solid var(--cshell-danger);
+}
+
+.signup-failure-title {
+  margin: 0;
+  color: var(--cshell-danger);
+  font-family: var(--cshell-font-serif);
+  font-size: var(--cshell-type-page);
+  font-weight: var(--cshell-weight-regular);
+  line-height: var(--cshell-leading-page);
+  overflow-wrap: anywhere;
+}
+
+.signup-failure-message {
+  margin: 0;
+  font-size: 1rem;
+  line-height: var(--cshell-leading-body);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 24rem) {
+  .signup-failure-title {
+    font-size: var(--cshell-type-compact-title);
+    line-height: var(--cshell-leading-compact-title);
+  }
+
+  .signup-failure-action {
+    width: 100%;
+  }
 }
 </style>

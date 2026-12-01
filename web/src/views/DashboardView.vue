@@ -602,14 +602,15 @@ onMounted(() => {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: var(--cshell-space-3);
 }
 
 .pending-list__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
   padding: 0.55rem 0;
   border-bottom: 1px solid var(--cshell-border);
   min-width: 0;
@@ -627,6 +628,7 @@ onMounted(() => {
 }
 
 .pending-list__value {
+  justify-self: end;
   font-family: var(--cshell-font-mono);
   font-size: 1.05rem;
   font-weight: var(--cshell-weight-medium);
