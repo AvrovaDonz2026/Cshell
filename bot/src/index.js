@@ -1,9 +1,38 @@
 import http from 'node:http';
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import Redis from 'ioredis';
 import { createCore, redact } from './core.js';
+import { catalog, localizeRole, localizeStatus, resolveLocale } from './locales.js';
 
 const required = (env, name) => { const value = env[name]; if (!value) throw new Error(`Missing ${name}`); return value; };
+
+export const TELEGRAM_LONG_POLL_TIMEOUT_SECONDS = 25;
+const TELEGRAM_HTTP_CUSHION_MS = 10_000;
+const TELEGRAM_QUICK_TIMEOUT_MS = 15_000;
+const DEFAULT_UNLINK_CONFIRM_TTL_SECONDS = 60;
+
+// Telegram long polling holds the HTTP request for the same 25 seconds advertised in getUpdates;
+// the HTTP deadline only needs a bounded cushion on top of that shared value.
+export function telegramTimeoutMs(method) {
+  return method === 'getUpdates'
+    ? TELEGRAM_LONG_POLL_TIMEOUT_SECONDS * 1000 + TELEGRAM_HTTP_CUSHION_MS
+    : TELEGRAM_QUICK_TIMEOUT_MS;
+}
+
+export function createTelegramTransport({ botToken, fetchImpl = fetch }) {
+  return async (method, body) => {
+    const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(telegramTimeoutMs(method)),
+    });
+    if (!response.ok) throw new Error(`Telegram API ${response.status}`);
+    const result = await response.json();
+    if (!result?.ok) throw new Error(`Telegram API rejected ${method}`);
+    return result;
+  };
+}
 
 export function createBot({ env = process.env, redis: suppliedRedis, telegramTransport, fetchImpl = fetch, listen = true, keyPrefix = 'cshell:bot:' } = {}) {
 const redis = suppliedRedis || new Redis(required(env, 'BOT_REDIS_URL'), { maxRetriesPerRequest: 2, enableReadyCheck: true });
@@ -17,14 +46,67 @@ const core = createCore({ redis, encryptionKey, codeTtl: Number(env.BOT_CODE_TTL
 const apiBase = new URL(required(env, 'SUB2API_API_BASE_URL'));
 const port = Number(env.BOT_HTTP_PORT || 8090);
 const bindHost = env.BOT_HTTP_HOST || '0.0.0.0';
-const telegram = telegramTransport || (async (method, body) => {
-  const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-  if (!response.ok) throw new Error(`Telegram API ${response.status}`);
-  const result = await response.json();
-  if (!result?.ok) throw new Error(`Telegram API rejected ${method}`);
-  return result;
+const telegram = telegramTransport || createTelegramTransport({ botToken, fetchImpl });
+const configuredUnlinkTtl = Number(env.BOT_UNLINK_CONFIRM_TTL_SECONDS ?? DEFAULT_UNLINK_CONFIRM_TTL_SECONDS);
+const unlinkConfirmTtlMs = Number.isFinite(configuredUnlinkTtl) && configuredUnlinkTtl > 0
+  ? Math.max(100, configuredUnlinkTtl * 1000)
+  : DEFAULT_UNLINK_CONFIRM_TTL_SECONDS * 1000;
+const unlinkConfirmations = new Map();
+const unlinkNonce = () => randomBytes(16).toString('hex');
+
+const menuKeyboard = (locale, chatId) => ({
+  inline_keyboard: [[
+    { text: catalog[locale].accountButton, callback_data: `ac:${chatId}` },
+    { text: catalog[locale].unlinkButton, callback_data: `ul:${chatId}` },
+  ]],
 });
-async function send(chatId, text) { await telegram('sendMessage', { chat_id: chatId, text }); }
+const confirmKeyboard = (locale, chatId, nonce) => ({
+  inline_keyboard: [[
+    { text: catalog[locale].confirmUnlinkButton, callback_data: `cf:${chatId}:${nonce}` },
+    { text: catalog[locale].cancelButton, callback_data: `cx:${chatId}:${nonce}` },
+  ]],
+});
+
+function clearUnlinkConfirmation(chatId, expectedNonce) {
+  const pending = unlinkConfirmations.get(chatId);
+  if (!pending) return false;
+  if (expectedNonce !== undefined && pending.nonce !== expectedNonce) return false;
+  clearTimeout(pending.timer);
+  unlinkConfirmations.delete(chatId);
+  return true;
+}
+
+function issueUnlinkConfirmation(chatId, session) {
+  clearUnlinkConfirmation(chatId);
+  const nonce = unlinkNonce();
+  const timer = setTimeout(() => {
+    const pending = unlinkConfirmations.get(chatId);
+    if (pending?.nonce === nonce) unlinkConfirmations.delete(chatId);
+  }, unlinkConfirmTtlMs);
+  timer.unref?.();
+  unlinkConfirmations.set(chatId, { nonce, timer, userId: session.id, expiresAt: session.expires_at });
+  return nonce;
+}
+
+function takeUnlinkConfirmation(chatId, expectedNonce) {
+  const pending = unlinkConfirmations.get(chatId);
+  if (!pending || pending.nonce !== expectedNonce) return null;
+  clearTimeout(pending.timer);
+  unlinkConfirmations.delete(chatId);
+  return pending;
+}
+
+async function send(chatId, text, replyMarkup) {
+  const body = { chat_id: chatId, text };
+  if (replyMarkup) body.reply_markup = replyMarkup;
+  await telegram('sendMessage', body);
+}
+
+function formatAccount(locale, profile) {
+  const t = catalog[locale];
+  return `${t.accountTitle}\n${t.idLabel}: ${profile.id}\n${t.emailLabel}: ${profile.email}\n${t.statusLabel}: ${localizeStatus(locale, profile.status)}\n${t.balanceLabel}: ${profile.balance ?? '—'}\n${t.roleLabel}: ${localizeRole(locale, profile.role)}`;
+}
+
 async function api(path, options = {}) {
   const response = await fetchImpl(new URL(path, apiBase), { ...options, signal: AbortSignal.timeout(10000), cache: 'no-store' });
   const body = await response.json().catch(() => null);
@@ -60,46 +142,94 @@ async function refreshSession(session) {
   try { return await operation; } finally { refreshInFlight.delete(String(session.id)); }
 }
 
-async function account(chatId) {
+async function account(chatId, locale) {
+  const t = catalog[locale];
   let session = await core.getSessionForChat(chatId);
-  if (!session) return send(chatId, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+  if (!session) return send(chatId, t.authExpired);
   if (session.access_expires_at <= Date.now()) {
     session = await refreshSession(session);
-    if (!session) return send(chatId, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    if (!session) return send(chatId, t.authExpired);
   }
   let profile;
   try {
     profile = await api('/api/v1/user/profile', { headers: { authorization: `Bearer ${session.access_token}` } });
   } catch {
     await core.unbindChat(chatId, session.id, session.refresh_token);
-    return send(chatId, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    return send(chatId, t.authExpired);
   }
-  if (profile.id !== session.id) { await core.unbindChat(chatId, session.id, session.refresh_token); return send(chatId, 'Authorization expired. Sign in to Cshell and authorize this bot again.'); }
-  const fields = { id: profile.id, email: profile.email, username: profile.username, status: profile.status, role: profile.role, balance: profile.balance, created_at: profile.created_at };
-  await send(chatId, `Account\nID: ${fields.id}\nEmail: ${fields.email}\nStatus: ${fields.status ?? '—'}\nBalance: ${fields.balance ?? '—'}\nRole: ${fields.role}`);
+  if (profile.id !== session.id) { await core.unbindChat(chatId, session.id, session.refresh_token); return send(chatId, t.authExpired); }
+  await send(chatId, formatAccount(locale, profile));
 }
 
-async function handleUpdate(update) {
-  const message = update.message;
+async function handleMessage(message) {
   if (!message?.chat?.id || message.chat.type !== 'private' || typeof message.text !== 'string') return;
   const chatId = String(message.chat.id);
   if (!/^[1-9][0-9]{0,15}$/.test(chatId)) return;
+  const locale = resolveLocale(message.from?.language_code);
+  const t = catalog[locale];
   const [command, code] = message.text.trim().split(/\s+/, 2);
   if (command === '/start' && code) {
-    if (!await core.allowed(chatId)) return send(chatId, 'Too many attempts. Try again later.');
+    if (!await core.allowed(chatId)) return send(chatId, t.rateLimited);
     const identity = await core.consume(code, chatId);
-    if (!identity) return send(chatId, 'Invalid or expired code. Request a new one from Cshell.');
-    return send(chatId, 'Account linked. Use /account to view your account details.');
+    if (!identity) return send(chatId, t.invalidCode);
+    clearUnlinkConfirmation(chatId);
+    return send(chatId, t.linkedSuccess, menuKeyboard(locale, chatId));
   }
-  if (command === '/start') return send(chatId, `Your Telegram chat ID is ${chatId}. Enter it in Cshell Profile to link this private chat.`);
-  if (command === '/account') return account(chatId);
-  if (command === '/unbind') { const ok = await core.unbindChat(chatId); return send(chatId, ok ? 'Account unlinked.' : 'No linked account.'); }
+  if (command === '/start' || command === '/menu') {
+    const session = await core.getSessionForChat(chatId);
+    if (!session) return send(chatId, t.startUnlinked(chatId));
+    return send(chatId, command === '/start' ? t.linkedStart : t.linkedMenu, menuKeyboard(locale, chatId));
+  }
+  if (command === '/account') return account(chatId, locale);
+  if (command === '/unbind') {
+    clearUnlinkConfirmation(chatId);
+    const ok = await core.unbindChat(chatId);
+    return send(chatId, ok ? t.unlinked : t.noLinkedAccount);
+  }
 }
+
+const CALLBACK_DATA = /^(ac|ul|cf|cx):([1-9][0-9]{0,15})(?::([0-9a-f]{32}))?$/;
+
+async function handleCallbackQuery(query) {
+  const chat = query?.message?.chat;
+  const sender = query?.from;
+  if (!query?.id || !sender || !chat || chat.type !== 'private' || !chat.id) return;
+  const chatId = String(chat.id);
+  if (!/^[1-9][0-9]{0,15}$/.test(chatId) || String(sender.id) !== chatId) return;
+  const match = typeof query.data === 'string' ? CALLBACK_DATA.exec(query.data) : null;
+  if (!match || match[2] !== chatId) return;
+  const action = match[1];
+  const nonce = match[3];
+  if ((action === 'ac' || action === 'ul') ? nonce !== undefined : nonce === undefined) return;
+  const locale = resolveLocale(sender.language_code);
+  const t = catalog[locale];
+  // Stop the client spinner before any vault lookup or upstream call can delay the response.
+  try { await telegram('answerCallbackQuery', { callback_query_id: query.id }); } catch (error) { console.error('callback acknowledgement failed:', redact(error.message)); }
+  if (action === 'ac') return account(chatId, locale);
+  if (action === 'ul') {
+    const session = await core.getSessionForChat(chatId);
+    if (!session) return send(chatId, t.noLinkedAccount);
+    return send(chatId, t.unlinkConfirm, confirmKeyboard(locale, chatId, issueUnlinkConfirmation(chatId, session)));
+  }
+  const pending = takeUnlinkConfirmation(chatId, nonce);
+  if (!pending) return send(chatId, t.staleConfirmation);
+  if (action === 'cx') return send(chatId, t.unlinkCancelled);
+  // The prompt is bound to the session that existed when it was shown. If the chat was rebound
+  // (or the session was replaced) while this callback was in flight, the conditional unbind fails.
+  const ok = await core.unbindChat(chatId, pending.userId, undefined, pending.expiresAt);
+  return send(chatId, ok ? t.unlinked : t.noLinkedAccount);
+}
+
+async function handleUpdate(update) {
+  if (update?.callback_query) return handleCallbackQuery(update.callback_query);
+  return handleMessage(update?.message);
+}
+
 let offset = 0;
 async function poll() {
   while (!stopping) {
     try {
-      const result = await telegram('getUpdates', { offset, timeout: 25, allowed_updates: ['message'] });
+      const result = await telegram('getUpdates', { offset, timeout: TELEGRAM_LONG_POLL_TIMEOUT_SECONDS, allowed_updates: ['message', 'callback_query'] });
       if (!result.ok || !Array.isArray(result.result)) continue;
       for (const updateData of result.result) {
         offset = Math.max(offset, updateData.update_id + 1);
@@ -133,7 +263,7 @@ const server = http.createServer(async (req, res) => {
 });
 function safeSecret(header, secret) { if (!header?.startsWith('Bearer ')) return false; const a = Buffer.from(header.slice(7)), b = Buffer.from(secret); return a.length === b.length && timingSafeEqual(a, b); }
 if (listen) server.listen(port, bindHost);
-return { server, redis, handleUpdate, poll, stop: async () => { stopping = true; server.close(); if (!suppliedRedis) await redis.quit(); } };
+return { server, redis, handleUpdate, poll, stop: async () => { stopping = true; for (const [chatId, pending] of unlinkConfirmations) { clearTimeout(pending.timer); unlinkConfirmations.delete(chatId); } server.close(); if (!suppliedRedis) await redis.quit(); } };
 }
 
 if (process.argv[1] && new URL(import.meta.url).pathname === process.argv[1]) {

@@ -20,7 +20,7 @@ curl -fsS http://127.0.0.1:8080/_cshell/ready
 
 设置 `.env` 中的 `TELEGRAM_BOT_TOKEN`、`BOT_TOKEN_ENCRYPTION_KEY`、`BOT_REDIS_PASSWORD` 和 `BOT_INTERNAL_AUTH_TOKEN` 后启动。Compose 仅把显式列出的配置传给 Cshell，不会把整个 `.env` 注入容器；Telegram token、Redis 密码和会话加密密钥只进入对应的 Bot/Redis 服务，Cshell 仅持有内部 relay token。加密密钥必须是仅 Bot 可见的 base64 32 字节随机值。Redis 以非 root 用户运行，只加入 Bot 专用内部 vault 网络；Cshell 与 Bot 通过另一个内部 relay 网络通信，不复用 Sub2API Redis。已有 Redis 数据卷必须允许镜像内的 `redis` 用户写入。
 
-用户先在与 Bot 的私聊中发送不带验证码的 `/start`，再在“个人资料”填写它显示的聊天 ID 并重新输入账户密码，生成一次性验证码。回到同一私聊发送 `/start 验证码` 完成绑定；验证码只能由指定私聊兑换，默认 600 秒失效，可用 `BOT_CODE_TTL_SECONDS` 调整。绑定后用 `/account` 查询脱敏账户摘要，`/unbind` 解绑。Bot 使用密码执行一次独立登录，只保存加密 token，绝对期限最长 72 小时，过期或解绑后删除；浏览器 refresh token 不会共享。
+用户先在与 Bot 的私聊中发送 `/start` 或 `/menu`，未绑定时会显示该私聊的聊天 ID 和绑定说明；在“个人资料”填写该 ID 并重新输入账户密码，生成一次性验证码。回到同一私聊发送 `/start 验证码` 完成绑定，成功后直接出现“账户 / 解绑”内联按钮；绑定后的账户查询与解绑均在 Telegram 私聊内完成，不需要额外的管理站点。绑定后可用按钮或 `/account` 查询脱敏账户摘要，`/menu` 重新打开按钮，`/unbind` 立即解绑；解绑按钮需在聊天内二次确认。Bot 文案随用户的 Telegram `language_code` 自动切换，`ru`/`ru-RU` 显示俄语，其余或缺失时回退英语，不保存语言偏好。验证码只能由指定私聊兑换，默认 600 秒失效，可用 `BOT_CODE_TTL_SECONDS` 调整。Bot 使用密码执行一次独立登录，只保存加密 token，绝对期限最长 72 小时，过期或解绑后删除；浏览器 refresh token 不会共享。
 
 - **Sub2API 运行在宿主机**：`SUB2API_UPSTREAM=http://host.docker.internal:8081` 是示例，替换端口。Compose 用 Linux Docker 的 `host-gateway` 映射提供这个地址。上游监听地址必须可从容器网桥到达；仅在宿主机的 `127.0.0.1` 监听的服务对容器不可达。限制防火墙访问范围，避免为了连容器而直接开放上游到公网。
 - **Sub2API 运行在另一组容器**：设置 `CSHELL_NETWORK_EXTERNAL=true`，把 `CSHELL_NETWORK` 设置为现有共享网络的实际名称。若上游容器在该网络上的 DNS 别名为 `sub2api`、容器端口为 `8080`，设置 `SUB2API_UPSTREAM=http://sub2api:8080`。无需把上游端口发布到宿主机；这里用容器端口。

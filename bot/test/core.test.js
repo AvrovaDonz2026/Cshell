@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { createCore } from '../src/core.js';
-import { createBot } from '../src/index.js';
+import { createBot, createTelegramTransport, telegramTimeoutMs, TELEGRAM_LONG_POLL_TIMEOUT_SECONDS } from '../src/index.js';
 
 const redisUrl = process.env.BOT_TEST_REDIS_URL;
 const encryptionKey = Buffer.alloc(32, 7);
@@ -38,6 +38,98 @@ async function withCore(run, options = {}) {
     await redis.quit().catch(() => {});
   }
 }
+
+const internalToken = 'test-internal-token-at-least-32-characters';
+const profileMeta = {
+  1002: { status: 'disabled', role: 'admin' },
+};
+
+function sub2apiFetch() {
+  return async (url, options = {}) => {
+    const path = new URL(String(url)).pathname;
+    if (path !== '/api/v1/user/profile') throw new Error(`unexpected endpoint ${path}`);
+    const token = options.headers?.authorization?.replace(/^Bearer\s+/, '');
+    const id = Number(token?.match(/access-(\d+)$/)?.[1]);
+    const meta = profileMeta[id] || { status: 'active', role: 'user' };
+    return new Response(JSON.stringify({
+      code: 0,
+      data: { id, email: `${id}@example.test`, balance: id, status: meta.status, role: meta.role },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+}
+
+async function withBot(run, { env: extraEnv = {}, fetchImpl = sub2apiFetch() } = {}) {
+  await withCore(async ({ redis, core, keyPrefix }) => {
+    const sends = [];
+    const acks = [];
+    const calls = [];
+    const events = [];
+    const telegramTransport = async (method, body) => {
+      events.push({ kind: 'telegram', method, body });
+      if (method === 'sendMessage') sends.push(body);
+      else if (method === 'answerCallbackQuery') acks.push(body);
+      return { ok: true, result: [] };
+    };
+    const wrappedFetch = async (url, options = {}) => {
+      const path = new URL(String(url)).pathname;
+      calls.push({ path, authorization: options.headers?.authorization });
+      events.push({ kind: 'upstream', path });
+      return fetchImpl(url, options);
+    };
+    const bot = createBot({
+      env: {
+        BOT_INTERNAL_AUTH_TOKEN: internalToken,
+        BOT_TOKEN_ENCRYPTION_KEY: encryptionKey.toString('base64'),
+        SUB2API_API_BASE_URL: 'http://sub2api.test',
+        BOT_HTTP_PORT: '0',
+        BOT_HTTP_HOST: '127.0.0.1',
+        ...extraEnv,
+      },
+      redis,
+      keyPrefix,
+      telegramTransport,
+      fetchImpl: wrappedFetch,
+      listen: false,
+    });
+    try {
+      await run({ bot, redis, core, keyPrefix, sends, acks, calls, events });
+    } finally {
+      if (bot.server.listening) {
+        const closed = once(bot.server, 'close');
+        await bot.stop();
+        await closed;
+      } else {
+        await bot.stop();
+      }
+    }
+  });
+}
+
+const messageUpdate = (chatId, text, languageCode) => ({
+  message: {
+    chat: { id: Number(chatId), type: 'private' },
+    ...(languageCode ? { from: { id: Number(chatId), language_code: languageCode } } : {}),
+    text,
+  },
+});
+
+const callbackUpdate = (chatId, data, { fromId = chatId, languageCode, chatType = 'private', callbackId = `cb-${randomUUID()}` } = {}) => ({
+  callback_query: {
+    id: callbackId,
+    from: { id: Number(fromId), ...(languageCode ? { language_code: languageCode } : {}) },
+    message: { chat: { id: Number(chatId), type: chatType } },
+    data,
+  },
+});
+
+async function bindChat({ core, bot }, chatId, userId, languageCode) {
+  const { code } = await core.issue(user(userId), String(chatId));
+  await bot.handleUpdate(messageUpdate(chatId, `/start ${code}`, languageCode));
+  return code;
+}
+
+const callbackData = (message, prefix) => message?.reply_markup?.inline_keyboard?.flat().find(button => button.callback_data?.startsWith(prefix))?.callback_data;
+const buttonTexts = message => message?.reply_markup?.inline_keyboard?.flat().map(button => button.text) ?? [];
 
 test('codes are opaque, one-time, and redeemable only by the selected chat', async () => {
   await withCore(async ({ redis, core, keyPrefix }) => {
@@ -134,6 +226,21 @@ test('token rotations use atomic compare-and-set and reject wrong vault keys', a
     const other = createCore({ redis, encryptionKey: Buffer.alloc(32, 8), keyPrefix });
     await assert.rejects(() => other.getSessionForChat('66'));
     assert.ok(await redis.get(`${keyPrefix}session:6`));
+  });
+});
+
+test('conditional unbind rejects a replaced session but accepts token rotation', async () => {
+  await withCore(async ({ core }) => {
+    const first = await core.issue(user(42), '77');
+    const firstBound = await core.consume(first.code, '77');
+    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.expires_at), true);
+    const replacement = await core.issue(user(42), '77');
+    const replacementBound = await core.consume(replacement.code, '77');
+    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.expires_at), false, 'a stale prompt must not delete a replacement session');
+    assert.equal((await core.getSessionForChat('77')).id, 42);
+    assert.equal(await core.updateTokens(42, { access_token: 'rotated-access', refresh_token: 'rotated-refresh' }), true);
+    assert.equal(await core.unbindChat('77', 42, undefined, replacementBound.expires_at), true, 'token rotation must not defeat the conditional unbind');
+    assert.equal(await core.getSessionForChat('77'), null);
   });
 });
 
@@ -263,5 +370,216 @@ test('Bot relay authenticates, binds a private chat, and limits account queries 
         await bot.stop();
       }
     }
+  });
+});
+
+test('Telegram HTTP transport posts JSON with a long-poll deadline derived from the 25 second timeout', async () => {
+  const calls = [];
+  const fetchImpl = async (url, options = {}) => {
+    calls.push({ url: String(url), options, body: options.body ? JSON.parse(options.body) : null });
+    return new Response(JSON.stringify({ ok: true, result: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const transport = createTelegramTransport({ botToken: '123:secret', fetchImpl });
+  await transport('getUpdates', { offset: 7, timeout: TELEGRAM_LONG_POLL_TIMEOUT_SECONDS, allowed_updates: ['message', 'callback_query'] });
+  await transport('sendMessage', { chat_id: '42', text: 'hi', reply_markup: { inline_keyboard: [[{ text: 'Account', callback_data: 'ac:42' }]] } });
+  await transport('answerCallbackQuery', { callback_query_id: 'cb-1' });
+
+  assert.equal(calls[0].url, 'https://api.telegram.org/bot123:secret/getUpdates');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.headers['content-type'], 'application/json');
+  assert.deepEqual(calls[0].body, { offset: 7, timeout: 25, allowed_updates: ['message', 'callback_query'] });
+  assert.ok(calls[0].options.signal instanceof AbortSignal);
+  assert.equal(calls[0].options.signal.aborted, false);
+  assert.equal(TELEGRAM_LONG_POLL_TIMEOUT_SECONDS, 25);
+  assert.equal(telegramTimeoutMs('getUpdates'), 35_000);
+  assert.ok(telegramTimeoutMs('getUpdates') > calls[0].body.timeout * 1000, 'HTTP deadline must exceed the long-poll hold');
+  assert.equal(telegramTimeoutMs('sendMessage'), 15_000);
+  assert.equal(telegramTimeoutMs('answerCallbackQuery'), 15_000);
+  assert.deepEqual(calls[1].body, {
+    chat_id: '42',
+    text: 'hi',
+    reply_markup: { inline_keyboard: [[{ text: 'Account', callback_data: 'ac:42' }]] },
+  });
+  assert.deepEqual(calls[2].body, { callback_query_id: 'cb-1' });
+  assert.equal(calls.length, 3);
+});
+
+test('unbound and linked private chats show commands, keyboards, and account details', async () => {
+  await withBot(async ({ bot, core, sends, acks, events }) => {
+    const unbound = 'Your Telegram chat ID is 900. Enter it in Cshell Profile to link this private chat.';
+    await bot.handleUpdate(messageUpdate('900', '/start'));
+    assert.equal(sends.at(-1).text, unbound);
+    assert.equal(sends.at(-1).reply_markup, undefined);
+    await bot.handleUpdate(messageUpdate('900', '/menu'));
+    assert.equal(sends.at(-1).text, unbound, 'unlinked /menu must show the chat ID and binding instructions');
+    await bot.handleUpdate(messageUpdate('900', '/account'));
+    assert.equal(sends.at(-1).text, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    await bot.handleUpdate(messageUpdate('900', '/unbind'));
+    assert.equal(sends.at(-1).text, 'No linked account.');
+
+    await bindChat({ core, bot }, '900', 1001);
+    assert.equal(sends.at(-1).text, 'Account linked. Use /account to view your account details.');
+    assert.deepEqual(buttonTexts(sends.at(-1)), ['Account', 'Unlink']);
+    assert.equal(callbackData(sends.at(-1), 'ac:'), 'ac:900');
+    assert.equal(callbackData(sends.at(-1), 'ul:'), 'ul:900');
+
+    await bot.handleUpdate(messageUpdate('900', '/start'));
+    assert.equal(sends.at(-1).text, 'Account linked. Use /menu to choose an account action.');
+    assert.deepEqual(buttonTexts(sends.at(-1)), ['Account', 'Unlink']);
+    await bot.handleUpdate(messageUpdate('900', '/menu'));
+    assert.equal(sends.at(-1).text, 'Choose an account action.');
+    assert.deepEqual(buttonTexts(sends.at(-1)), ['Account', 'Unlink']);
+
+    await bot.handleUpdate(messageUpdate('900', '/account'));
+    assert.equal(sends.at(-1).text, 'Account\nID: 1001\nEmail: 1001@example.test\nStatus: active\nBalance: 1001\nRole: user');
+
+    const eventStart = events.length;
+    const ackStart = acks.length;
+    const accountCallback = callbackUpdate('900', 'ac:900', { languageCode: 'en' });
+    await bot.handleUpdate(accountCallback);
+    assert.equal(acks.length, ackStart + 1);
+    assert.equal(acks.at(-1).callback_query_id, accountCallback.callback_query.id);
+    assert.match(sends.at(-1).text, /Email: 1001@example.test/);
+    const segment = events.slice(eventStart);
+    assert.equal(segment[0].method, 'answerCallbackQuery', 'callback must be acknowledged before upstream work');
+    assert.ok(segment.some(event => event.kind === 'upstream' && event.path === '/api/v1/user/profile'));
+  });
+});
+
+test('Russian locales, English fallback, and callback locale do not depend on the previous menu', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    const russianUnbound = 'Ваш Telegram chat ID: 901. Укажите его в профиле Cshell, чтобы привязать этот личный чат.';
+    await bot.handleUpdate(messageUpdate('901', '/start', 'ru'));
+    assert.equal(sends.at(-1).text, russianUnbound);
+    await bot.handleUpdate(messageUpdate('901', '/start', 'RU-ru'));
+    assert.equal(sends.at(-1).text, russianUnbound, 'Russian primary subtag must be case-insensitive');
+    await bot.handleUpdate(messageUpdate('901', '/start', 'de'));
+    assert.equal(sends.at(-1).text, 'Your Telegram chat ID is 901. Enter it in Cshell Profile to link this private chat.');
+    await bot.handleUpdate(messageUpdate('901', '/start'));
+    assert.equal(sends.at(-1).text, 'Your Telegram chat ID is 901. Enter it in Cshell Profile to link this private chat.', 'missing locale must fall back to English');
+
+    await bindChat({ core, bot }, '901', 1002, 'ru');
+    assert.equal(sends.at(-1).text, 'Аккаунт привязан. Используйте /account, чтобы просмотреть данные аккаунта.');
+    assert.deepEqual(buttonTexts(sends.at(-1)), ['Аккаунт', 'Отвязать']);
+    await bot.handleUpdate(messageUpdate('901', '/menu', 'ru'));
+    assert.equal(sends.at(-1).text, 'Выберите действие с аккаунтом.');
+
+    await bot.handleUpdate(callbackUpdate('901', 'ul:901', { languageCode: 'en' }));
+    assert.equal(sends.at(-1).text, 'Unlink this Telegram chat from your Cshell account?', 'callback locale must come from the callback sender, not the prior menu');
+    assert.deepEqual(buttonTexts(sends.at(-1)), ['Confirm unlink', 'Cancel']);
+    const cancel = callbackData(sends.at(-1), 'cx:');
+    await bot.handleUpdate(callbackUpdate('901', cancel, { languageCode: 'ru-RU' }));
+    assert.equal(sends.at(-1).text, 'Отвязка отменена.');
+
+    await bot.handleUpdate(callbackUpdate('901', 'ac:901', { languageCode: 'ru' }));
+    assert.equal(sends.at(-1).text, 'Аккаунт\nID: 1002\nПочта: 1002@example.test\nСтатус: отключён\nБаланс: 1002\nРоль: администратор');
+  });
+});
+
+test('unlink confirmation is one-time, cancellable, superseding, and free of account data in callbacks', async () => {
+  await withBot(async ({ bot, core, sends, acks }) => {
+    await bindChat({ core, bot }, '910', 1003);
+    await bot.handleUpdate(callbackUpdate('910', 'ul:910'));
+    const confirm = callbackData(sends.at(-1), 'cf:');
+    const cancel = callbackData(sends.at(-1), 'cx:');
+    assert.match(confirm, /^cf:910:[0-9a-f]{32}$/);
+    assert.match(cancel, /^cx:910:[0-9a-f]{32}$/);
+    assert.ok(confirm.length <= 64 && cancel.length <= 64, 'callback data must fit Telegram limits');
+    assert.equal(confirm.includes('@') || confirm.includes('example.test'), false, 'callbacks must not carry account identifiers');
+
+    await bot.handleUpdate(callbackUpdate('910', cancel));
+    assert.equal(sends.at(-1).text, 'Unlink cancelled.');
+    assert.equal((await core.getSessionForChat('910')).id, 1003);
+    await bot.handleUpdate(callbackUpdate('910', confirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal((await core.getSessionForChat('910')).id, 1003, 'a cancelled confirmation cannot unlink later');
+
+    await bot.handleUpdate(callbackUpdate('910', 'ul:910'));
+    const first = callbackData(sends.at(-1), 'cf:');
+    await bot.handleUpdate(callbackUpdate('910', 'ul:910'));
+    const second = callbackData(sends.at(-1), 'cf:');
+    assert.notEqual(first, second);
+    await bot.handleUpdate(callbackUpdate('910', first));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal((await core.getSessionForChat('910')).id, 1003, 'an old prompt must not unlink the still-linked session');
+    await bot.handleUpdate(callbackUpdate('910', second));
+    assert.equal(sends.at(-1).text, 'Account unlinked.');
+    assert.equal(await core.getSessionForChat('910'), null);
+    await bot.handleUpdate(callbackUpdate('910', second));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.', 'confirmation must be consumed once');
+    assert.equal(acks.length, 8);
+  });
+});
+
+test('an unlink confirmation still works after the session rotates its tokens', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '913', 1008);
+    await bot.handleUpdate(callbackUpdate('913', 'ul:913'));
+    const confirm = callbackData(sends.at(-1), 'cf:');
+    assert.equal(await core.updateTokens(1008, { access_token: 'rotated-access-1008', refresh_token: 'rotated-refresh-1008' }), true);
+    await bot.handleUpdate(callbackUpdate('913', confirm));
+    assert.equal(sends.at(-1).text, 'Account unlinked.');
+    assert.equal(await core.getSessionForChat('913'), null);
+  });
+});
+
+test('the /unbind command stays immediate and revokes a pending confirmation', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '915', 1009);
+    await bot.handleUpdate(callbackUpdate('915', 'ul:915'));
+    const confirm = callbackData(sends.at(-1), 'cf:');
+    await bot.handleUpdate(messageUpdate('915', '/unbind'));
+    assert.equal(sends.at(-1).text, 'Account unlinked.');
+    assert.equal(await core.getSessionForChat('915'), null);
+    await bot.handleUpdate(callbackUpdate('915', confirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(await core.getSessionForChat('915'), null);
+  });
+});
+
+test('an old confirmation cannot delete a rebound session and expires without retained state', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '920', 1004);
+    await bot.handleUpdate(callbackUpdate('920', 'ul:920'));
+    const oldConfirm = callbackData(sends.at(-1), 'cf:');
+    assert.equal(await core.unbindChat('920'), true);
+    await bindChat({ core, bot }, '920', 1005);
+    assert.equal((await core.getSessionForChat('920')).id, 1005);
+    await bot.handleUpdate(callbackUpdate('920', oldConfirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal((await core.getSessionForChat('920')).id, 1005, 'old prompt must not delete a rebound session');
+  });
+
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '940', 1006);
+    await bot.handleUpdate(callbackUpdate('940', 'ul:940'));
+    const confirm = callbackData(sends.at(-1), 'cf:');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await bot.handleUpdate(callbackUpdate('940', confirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal((await core.getSessionForChat('940')).id, 1006);
+  }, { env: { BOT_UNLINK_CONFIRM_TTL_SECONDS: '0.1' } });
+});
+
+test('group, foreign-sender, foreign-chat, and malformed callbacks are ignored and not acknowledged', async () => {
+  await withBot(async ({ bot, core, sends, acks }) => {
+    await bindChat({ core, bot }, '950', 1007);
+    const sentBefore = sends.length;
+    const ackBefore = acks.length;
+    const ignored = [
+      callbackUpdate('950', 'ac:950', { chatType: 'group' }),
+      callbackUpdate('950', 'ac:950', { fromId: 951 }),
+      callbackUpdate('950', 'ac:951'),
+      callbackUpdate('950', 'zz:950'),
+      callbackUpdate('950', 'ac:950:abcd'),
+      { callback_query: { id: `cb-${randomUUID()}`, from: { id: 950 }, data: 'ac:950' } },
+    ];
+    for (const update of ignored) await bot.handleUpdate(update);
+    assert.equal(sends.length, sentBefore, 'invalid callbacks must not send messages');
+    assert.equal(acks.length, ackBefore, 'invalid callbacks must not be acknowledged');
+
+    await bot.handleUpdate(callbackUpdate('950', 'ac:950'));
+    assert.equal(acks.length, ackBefore + 1);
+    assert.match(sends.at(-1).text, /Email: 1007@example.test/);
   });
 });

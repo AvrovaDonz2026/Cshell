@@ -8,7 +8,36 @@ Required settings: `BOT_REDIS_URL`, `BOT_INTERNAL_AUTH_TOKEN`, `BOT_TOKEN_ENCRYP
 
 `POST /bot/v1/bindings/code` accepts the authenticated browser `Authorization: Bearer <Sub2API access token>` plus `{ "email": "...", "password": "...", "telegram_chat_id": "123456" }`. `telegram_chat_id` is the exact positive decimal string shown by the Bot's `/start` response in a private chat. Cshell validates the bearer with upstream `GET /api/v1/user/profile`, requires submitted email to match the verified profile, and forwards only verified user ID/email, the one-time password, and this chat ID to private Bot. Bot uses the password once for a separate `/api/v1/auth/login`, verifies profile ID/email, and discards the password immediately. The browser refresh token is never forwarded.
 
-The Bot returns a short code (`201 {"code":"NNNNNN","expires_in":600}`); only a SHA-256 digest of the code is stored. The user starts with `/start` in a private Telegram chat to see its ID, enters that exact ID in Cshell Profile, then redeems `/start NNNNNN` in the same private chat. The code cannot be redeemed by another chat, and group/supergroup updates are ignored; each chat and each account is bound exclusively. `/account` calls only that session's `GET /api/v1/user/profile`; if the access token expired, Bot rotates that session with `/api/v1/auth/refresh` and persists new tokens encrypted without extending the 72-hour absolute session expiry shared by the ciphertext and both chat mappings. Any refresh failure or `/unbind` removes the token ciphertext and mappings; the shared expiry automatically removes all three Redis keys. The Bot never calls an Admin endpoint and has no cross-account query capability.
+The Bot returns a short code (`201 {"code":"NNNNNN","expires_in":600}`); only a SHA-256 digest of the code is stored. The code cannot be redeemed by another chat, and group/supergroup updates are ignored; each chat and each account is bound exclusively. `/account` calls only that session's `GET /api/v1/user/profile`; if the access token expired, Bot rotates that session with `/api/v1/auth/refresh` and persists new tokens encrypted without extending the 72-hour absolute session expiry shared by the ciphertext and both chat mappings. Any refresh failure or `/unbind` removes the token ciphertext and mappings; the shared expiry automatically removes all three Redis keys. The Bot never calls an Admin endpoint and has no cross-account query capability.
+
+## Private chat flow
+
+All user-facing Telegram operations happen in the Bot private chat; there is no separate admin or management website. The English strings shown in this section remain the default contract for existing callers and logs.
+
+1. Send `/start` or `/menu` in a private chat with the Bot. Before binding, the reply shows the exact positive decimal chat ID and instructions to enter it in Cshell Profile.
+2. In Cshell Profile, enter that chat ID and the account password again. Cshell verifies the browser session and issues a one-time code through the relay.
+3. Send `/start NNNNNN` in the same private chat. Success replies `Account linked. Use /account to view your account details.` and attaches an inline keyboard with `Account` and `Unlink`.
+4. While linked, `/start` or `/menu` reopens the same keyboard. The `Account` button and `/account` command return only that session's sanitized profile summary.
+5. The `Unlink` button shows `Confirm unlink` / `Cancel` inside the chat. The confirmation is a random one-time nonce for that chat, expires after 60 seconds, and is revoked by Cancel, a newer request, `/unbind`, or a successful bind/rebind. Only the exact prompt from the currently linked chat can unlink it, so an old prompt cannot delete a rebound session. `/unbind` itself remains an immediate command without a confirmation step.
+
+Callback queries are accepted only from the canonical private chat of the sender (`from.id` equals the chat ID), only for this Bot's callback data, and are acknowledged with `answerCallbackQuery` before vault or upstream work. Callback payloads carry only an action, the chat ID, and an optional random nonce; they never contain passwords, tokens, emails, or account IDs.
+
+## Language
+
+The Bot resolves the language from every Telegram update's `from.language_code`, using the primary subtag case-insensitively: `ru` and `ru-RU` use Russian; any missing or unsupported value falls back to English. The choice is not stored, so a later menu or button click uses that update's own sender language. Commands stay `/start`, `/menu`, `/account`, and `/unbind`; only Bot replies and inline-button labels are localized. Russian quick start:
+
+```text
+/start          # до привязки: показывает chat ID и инструкцию в профиле Cshell
+/menu           # повторно открывает кнопки «Аккаунт» и «Отвязать»
+/account        # данные аккаунта
+/unbind         # немедленная отвязка
+```
+
+English remains the default fallback, including the exact binding, invalid-code, rate-limit, and expired-authorization strings exercised by `scripts/bot-local-e2e.mjs`.
+
+## Telegram API bounds
+
+Polling uses `getUpdates` with `timeout: 25` and `allowed_updates: ["message", "callback_query"]`. The real transport derives its HTTP deadline from the same 25-second long-poll hold plus a 10-second cushion (35 seconds), so a normal long poll is not aborted early; `sendMessage` and `answerCallbackQuery` keep a bounded 15-second deadline. Requests are JSON POSTs to `https://api.telegram.org/bot<token>/<method>`; tests inject the fetch implementation to verify request construction without contacting Telegram.
 
 ## Local end-to-end contract testing
 
@@ -16,7 +45,7 @@ The Bot returns a short code (`201 {"code":"NNNNNN","expires_in":600}`); only a 
 
 The contract covers the relay security properties (401 for unauthenticated callers, 403 for a mismatched email before the Bot is reached, attacker-supplied user IDs overwritten by the verified profile ID), exact-chat redemption including rejection of wrong private chats and ignored group updates, two-user account isolation, exactly one upstream refresh when the access token expires under concurrent `/account` requests without extending the shared 72-hour session/mapping expiry, and `/unbind` deletion of the encrypted session plus both mapping keys. Secrets are sanitized in all output and in the report at `/tmp/bot-local-e2e-*/report.json`. Build the debug Cshell binary and `web/dist` first; `BOT_E2E_KEEP=1` keeps the Redis vault container for inspection.
 
-`npm --prefix bot test` requires `BOT_TEST_REDIS_URL` to point to a private, disposable real Redis instance; the test suite does not start or auto-detect Redis and deletes only its unique test-key prefixes (it does not flush the database). `node scripts/ci-local.mjs static` starts and always removes a disposable Redis 7 container bound to loopback for the Bot test phase when the variable is unset, or uses the explicitly supplied URL. CI supplies its isolated Redis service directly.
+`npm --prefix bot test` requires `BOT_TEST_REDIS_URL` to point to a private, disposable real Redis instance; the test suite does not start or auto-detect Redis and deletes only its unique test-key prefixes (it does not flush the database). `node scripts/ci-local.mjs static` starts and always removes a disposable Redis 7 container bound to loopback for the Bot test phase when the variable is unset, or uses the explicitly supplied URL. CI supplies its isolated Redis service directly. The suite also covers unlinked/linked `/start` and `/menu` keyboards, account display, unlink confirmation cancel/replay/supersede/rebind/expiry behavior, private-chat and sender isolation, Russian selection with English fallback, and real transport request construction and deadlines through an injected fetch; Telegram itself remains simulated in all local and CI tests.
 
 
 ## Upstream compatibility evidence
