@@ -396,6 +396,168 @@ test('Bot relay authenticates, binds a private chat, and limits account queries 
   });
 });
 
+test('Bot relay maps login failures and rejects TOTP/incomplete responses before profile', async () => {
+  await withCore(async ({ redis, keyPrefix }) => {
+    let loginMode = 401
+    let profileMismatch = false
+    let loginCalls = 0
+    let profileCalls = 0
+    let captchaReason = ''
+    const captchaReasons = [
+      'TURNSTILE_VERIFICATION_FAILED',
+      'TENCENT_CAPTCHA_VERIFICATION_FAILED',
+      'ALIYUN_CAPTCHA_VERIFICATION_FAILED',
+    ]
+    const responseTexts = []
+    const ok = (data, status = 200) => new Response(JSON.stringify({ code: 0, data }), { status, headers: { 'content-type': 'application/json' } })
+    const fetchImpl = async (url) => {
+      const path = new URL(url).pathname
+      if (path === '/api/v1/auth/login') {
+        loginCalls += 1
+        if (loginMode === 401) return new Response(JSON.stringify({ code: 401, reason: 'INVALID_CREDENTIALS', message: 'invalid email or password' }), { status: 401, headers: { 'content-type': 'application/json' } })
+        if (loginMode === 403) return new Response(JSON.stringify({ code: 403, reason: 'USER_NOT_ACTIVE', message: 'user is not active' }), { status: 403, headers: { 'content-type': 'application/json' } })
+        if (loginMode === 429) return new Response(JSON.stringify({ code: 429, reason: 'RATE_LIMITED', message: 'too many attempts' }), { status: 429, headers: { 'content-type': 'application/json' } })
+        if (loginMode === 503) return new Response('upstream unavailable', { status: 503 })
+        if (loginMode === 'captcha') return new Response(JSON.stringify({ code: 400, reason: captchaReason, message: 'captcha raw detail' }), { status: 400, headers: { 'content-type': 'application/json' } })
+        if (loginMode === 'unrelated400') return new Response(JSON.stringify({ code: 400, reason: 'INVALID_REQUEST', message: 'unrelated raw detail' }), { status: 400, headers: { 'content-type': 'application/json' } })
+        if (loginMode === 'two_factor') return ok({ requires_2fa: true, temp_token: 'totp-temp-token', user_email_masked: 'p***@example.test' })
+        if (loginMode === 'incomplete') return ok({ requires_2fa: false, access_token: 'partial-access' })
+        return ok({ access_token: 'login-access-901', refresh_token: 'login-refresh-901', expires_in: 3600 })
+      }
+      if (path === '/api/v1/user/profile') {
+        profileCalls += 1
+        const id = profileMismatch ? 9999 : 901
+        return ok({ id, email: 'person@example.test', status: 'active', role: 'user' })
+      }
+      throw new Error(`unexpected endpoint ${path}`)
+    }
+    const internalToken = 'test-internal-token-at-least-32-characters'
+    const bot = createBot({
+      env: {
+        BOT_INTERNAL_AUTH_TOKEN: internalToken,
+        BOT_TOKEN_ENCRYPTION_KEY: encryptionKey.toString('base64'),
+        SUB2API_API_BASE_URL: 'http://sub2api.test',
+        BOT_HTTP_PORT: '0',
+        BOT_HTTP_HOST: '127.0.0.1',
+      },
+      redis,
+      keyPrefix,
+      fetchImpl,
+      telegramTransport: async () => ({ ok: true, result: [] }),
+      listen: false,
+    })
+    try {
+      await new Promise((resolve, reject) => {
+        bot.server.once('error', reject)
+        bot.server.listen(0, '127.0.0.1', resolve)
+      })
+      const base = `http://127.0.0.1:${bot.server.address().port}`
+      const payload = { sub2api_user_id: 901, email: 'person@example.test', password: 'login-password-only', telegram_chat_id: '9001' }
+      const post = async () => {
+        const response = await fetch(`${base}/v1/bindings/code`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${internalToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+        const text = await response.text()
+        responseTexts.push(text)
+        return { status: response.status, text }
+      }
+      const keys = () => redis.keys(`${keyPrefix}*`)
+      assert.equal((await keys()).length, 0)
+
+      loginMode = 401
+      const rejected = await post()
+      assert.equal(rejected.status, 422)
+      assert.deepEqual(JSON.parse(rejected.text), { error: 'invalid_credentials' })
+      assert.equal((await keys()).length, 0, 'a rejected login must not create a pending binding')
+
+      loginMode = 403
+      const restricted = await post()
+      assert.equal(restricted.status, 422)
+      assert.deepEqual(JSON.parse(restricted.text), { error: 'login_rejected' })
+      assert.equal((await keys()).length, 0, 'a login restriction must not create a pending binding')
+
+      loginMode = 429
+      const limited = await post()
+      assert.equal(limited.status, 429)
+      assert.deepEqual(JSON.parse(limited.text), { error: 'rate_limited' })
+      assert.equal((await keys()).length, 0, 'rate limiting must not create a pending binding')
+
+      loginMode = 503
+      const unavailable = await post()
+      assert.equal(unavailable.status, 500)
+      assert.deepEqual(JSON.parse(unavailable.text), { error: 'internal_error' })
+      assert.equal((await keys()).length, 0, 'upstream 5xx must not be relabelled as a credential failure')
+
+      for (const reason of captchaReasons) {
+        loginMode = 'captcha'
+        captchaReason = reason
+        const captcha = await post()
+        assert.equal(captcha.status, 422, `${reason} must be relayed as captcha_required`)
+        assert.deepEqual(JSON.parse(captcha.text), { error: 'captcha_required' })
+        assert.equal(profileCalls, 0, `${reason} must not call the profile endpoint`)
+        assert.equal((await keys()).length, 0, `${reason} must not create a pending binding`)
+        assert.equal(captcha.text.includes(reason) || captcha.text.includes('captcha raw detail'), false, `${reason} must not echo its reason or message`)
+      }
+
+      loginMode = 'unrelated400'
+      const unrelated = await post()
+      assert.equal(unrelated.status, 500)
+      assert.deepEqual(JSON.parse(unrelated.text), { error: 'internal_error' })
+      assert.equal(unrelated.text.includes('captcha_required'), false, 'unrelated login 400 must not be mislabelled as captcha')
+      assert.equal(unrelated.text.includes('INVALID_REQUEST') || unrelated.text.includes('unrelated raw detail'), false, 'unrelated login 400 must not echo its reason or message')
+      assert.equal(profileCalls, 0, 'unrelated login 400 must not call the profile endpoint')
+      assert.equal((await keys()).length, 0, 'unrelated login 400 must not create a pending binding')
+
+      loginMode = 'two_factor'
+      const challenge = await post()
+      assert.equal(challenge.status, 422)
+      assert.deepEqual(JSON.parse(challenge.text), { error: 'two_factor_required' })
+      assert.equal(profileCalls, 0, 'TOTP challenge must not call the profile endpoint')
+      assert.equal((await keys()).length, 0, 'TOTP challenge must not create a pending binding')
+      assert.equal(challenge.text.includes('totp-temp-token') || challenge.text.includes('p***@example.test'), false, 'TOTP challenge must not echo its temporary token or masked email')
+
+      loginMode = 'incomplete'
+      const incomplete = await post()
+      assert.equal(incomplete.status, 500)
+      assert.deepEqual(JSON.parse(incomplete.text), { error: 'internal_error' })
+      assert.equal(incomplete.text.includes('two_factor_required'), false, 'incomplete non-challenge must not be mislabelled as 2FA')
+      assert.equal(profileCalls, 0, 'incomplete login must not call the profile endpoint')
+      assert.equal((await keys()).length, 0, 'incomplete login must not create a pending binding')
+      assert.equal(incomplete.text.includes('partial-access'), false, 'incomplete login must not echo its partial token')
+
+      loginMode = 200
+      profileMismatch = true
+      const mismatch = await post()
+      assert.equal(mismatch.status, 403, 'verified profile identity mismatch must remain fail-closed and unchanged')
+      assert.equal(mismatch.text.includes('invalid_credentials'), false)
+      assert.equal(mismatch.text.includes('login_rejected'), false)
+      assert.equal((await keys()).length, 0, 'identity mismatch must not create a pending binding')
+      assert.equal(profileCalls, 1)
+
+      profileMismatch = false
+      const accepted = await post()
+      assert.equal(accepted.status, 201)
+      const issued = JSON.parse(accepted.text)
+      assert.match(issued.code, /^\d{6}$/)
+      assert.equal((await keys()).length > 0, true, 'a successful retry must issue a code')
+      assert.equal(await redis.get(`${keyPrefix}chat-user:9001`), null)
+      assert.equal(profileCalls, 2)
+      assert.equal(loginCalls, 12)
+      assert.equal(responseTexts.some((text) => text.includes('invalid email or password') || text.includes('user is not active') || text.includes('too many attempts') || text.includes('login-password-only') || text.includes('totp-temp-token') || text.includes('partial-access') || text.includes('p***@example.test') || captchaReasons.some((reason) => text.includes(reason)) || text.includes('captcha raw detail') || text.includes('INVALID_REQUEST') || text.includes('unrelated raw detail')), false, 'relay must not echo upstream detail, challenge/temporary tokens, reasons, or the submitted password')
+    } finally {
+      if (bot.server.listening) {
+        const closed = once(bot.server, 'close')
+        await bot.stop()
+        await closed
+      } else {
+        await bot.stop()
+      }
+    }
+  })
+})
+
 test('Telegram HTTP transport posts JSON with a long-poll deadline derived from the 25 second timeout', async () => {
   const calls = [];
   const fetchImpl = async (url, options = {}) => {

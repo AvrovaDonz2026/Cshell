@@ -4,6 +4,8 @@ export interface ApiEnvelope<T> {
   code: number
   message: string
   data: T
+  /** Optional machine-readable reason emitted by Sub2API for rejected requests. */
+  reason?: string
 }
 
 export interface User {
@@ -293,11 +295,25 @@ export interface PaymentOrder {
 export class ApiError extends Error {
   readonly code: number
   readonly status: number
+  /** Sub2API's optional machine-readable rejection reason. */
+  readonly reason?: string
+  /** Machine-readable error code from the Cshell Bot relay (`{ error: ... }`). */
+  readonly relayError?: string
 
-  constructor(message: string, code: number, status: number) {
+  constructor(message: string, code: number, status: number, reason?: string, relayError?: string) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.status = status
+    this.reason = reason
+    this.relayError = relayError
+  }
+}
+
+/** Failed fetch or response read; kept separate from API/transport JSON failures. */
+export class NetworkError extends Error {
+  constructor(message = 'Network request failed') {
+    super(message)
+    this.name = 'NetworkError'
   }
 }

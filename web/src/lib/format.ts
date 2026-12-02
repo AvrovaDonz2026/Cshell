@@ -1,12 +1,11 @@
 type Translate = (key: string, params?: Record<string, unknown>) => string
 
+/** Only exact week/month units are honoured; the pinned backend treats all else as days. */
 const VALIDITY_BASES: Record<string, string> = {
-  day: 'purchase.units.day',
-  days: 'purchase.units.day',
+  week: 'purchase.units.week',
+  weeks: 'purchase.units.week',
   month: 'purchase.units.month',
   months: 'purchase.units.month',
-  year: 'purchase.units.year',
-  years: 'purchase.units.year',
 }
 
 export function formatNumber(
@@ -58,8 +57,7 @@ export function formatValidity(
   unit: string | undefined,
   t: Translate,
 ): string {
-  const baseKey = unit ? VALIDITY_BASES[unit.toLowerCase()] : undefined
-  if (!baseKey) return `${formatNumber(count, locale, 0)} ${unit || '—'}`
+  const baseKey = (unit && VALIDITY_BASES[unit]) || 'purchase.units.day'
   return formatPluralUnit(locale, count, baseKey, t, 0)
 }
 export function formatDateTime(value: string | null | undefined, locale: string): string {

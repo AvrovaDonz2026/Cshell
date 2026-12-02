@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiRequest, configureApiClient, rootApiRequest, unwrapEnvelope } from '@/api/client'
-import { ApiError } from '@/api/types'
+import { ApiError, NetworkError } from '@/api/types'
+import { apiErrorMessage } from '@/lib/apiError'
 
 describe('unwrapEnvelope', () => {
   it('returns data when code is 0', () => {
@@ -21,6 +22,17 @@ describe('unwrapEnvelope', () => {
   it('throws on malformed payloads', () => {
     expect(() => unwrapEnvelope(null)).toThrow(ApiError)
     expect(() => unwrapEnvelope({ message: 'missing code' })).toThrow(ApiError)
+  })
+
+  it('preserves the optional envelope reason', () => {
+    let caught: unknown
+    try {
+      unwrapEnvelope({ code: 400, message: 'Wrong password', reason: 'PASSWORD_INCORRECT', data: null })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(ApiError)
+    expect(caught).toMatchObject({ code: 400, status: 0, reason: 'PASSWORD_INCORRECT' })
   })
 })
 
@@ -106,5 +118,155 @@ describe('JSON request transports', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })))
     await expect(rootApiRequest('/bot/v1/bindings/code')).rejects.toThrow('Unauthorized')
     expect(clearSession).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('API error details and transport boundaries', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('preserves Sub2API reason, code and HTTP status on rejected responses', async () => {
+    configureApiClient({
+      getAccessToken: () => 'access-token',
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      code: 400,
+      message: 'Wrong password',
+      reason: 'PASSWORD_INCORRECT',
+    }), { status: 400 })))
+
+    const error = await rootApiRequest('/user/password', {
+      method: 'PUT',
+      body: { old_password: 'bad' },
+    }).then(
+      () => { throw new Error('expected rejection') },
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(ApiError)
+    if (!(error instanceof ApiError)) throw new Error('expected an ApiError')
+    expect(error).toMatchObject({ code: 400, status: 400, reason: 'PASSWORD_INCORRECT' })
+    expect(error.relayError).toBeUndefined()
+  })
+
+  it('keeps the relay machine error separate from the raw HTTP message', async () => {
+    configureApiClient({
+      getAccessToken: () => 'access-token',
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(
+      JSON.stringify({ error: 'invalid_credentials' }),
+      { status: 422 },
+    )))
+
+    const error = await rootApiRequest('/bot/v1/bindings/code', { method: 'POST' }).then(
+      () => { throw new Error('expected rejection') },
+      (cause: unknown) => cause,
+    )
+    expect(error).toBeInstanceOf(ApiError)
+    if (!(error instanceof ApiError)) throw new Error('expected an ApiError')
+    expect(error).toMatchObject({ status: 422, relayError: 'invalid_credentials' })
+    expect(error.reason).toBeUndefined()
+  })
+
+  it.each([429, 502])('retains the HTTP status of a malformed %i response', async status => {
+    configureApiClient({
+      getAccessToken: () => null,
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>bad gateway</html>', { status })))
+    await expect(rootApiRequest('/x')).rejects.toMatchObject({
+      status,
+      message: 'Invalid JSON response',
+    })
+  })
+
+  it('keeps success malformed JSON handling distinct from transport failures', async () => {
+    configureApiClient({
+      getAccessToken: () => null,
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>not json</html>')))
+    await expect(rootApiRequest('/x')).rejects.toMatchObject({
+      status: 200,
+      message: 'Invalid JSON response',
+    })
+  })
+
+  it('wraps fetch failures as network errors but leaves AbortError untouched', async () => {
+    configureApiClient({
+      getAccessToken: () => null,
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn(async () => { throw new TypeError('Failed to fetch') })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(rootApiRequest('/x')).rejects.toBeInstanceOf(NetworkError)
+
+    const abort = new DOMException('Aborted', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn(async () => { throw abort }))
+    await expect(rootApiRequest('/x')).rejects.toBe(abort)
+  })
+
+  it('wraps response read failures as network errors', async () => {
+    configureApiClient({
+      getAccessToken: () => null,
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => { throw new TypeError('read failed') },
+    })))
+    await expect(rootApiRequest('/x')).rejects.toBeInstanceOf(NetworkError)
+  })
+
+  it('does not swallow local JSON serialization failures', async () => {
+    configureApiClient({
+      getAccessToken: () => null,
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    await expect(apiRequest('/x', { method: 'POST', body: circular })).rejects.toBeInstanceOf(TypeError)
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('apiErrorMessage', () => {
+  const t = (key: string): string => key
+
+  it('maps pinned reasons, status fallbacks and transport errors without raw upstream text', () => {
+    expect(apiErrorMessage(t, new ApiError('<b>raw</b>', 400, 400, 'PASSWORD_INCORRECT')))
+      .toBe('profile.passwordIncorrect')
+    expect(apiErrorMessage(t, new ApiError('raw', 401, 401, 'INVALID_CREDENTIALS')))
+      .toBe('auth.invalidCredentials')
+    expect(apiErrorMessage(t, new ApiError('raw', 403, 403, 'USER_NOT_ACTIVE')))
+      .toBe('auth.accountInactive')
+    expect(apiErrorMessage(t, new ApiError('<b>raw</b>', -1, 429)))
+      .toBe('common.rateLimited')
+    expect(apiErrorMessage(t, new ApiError('<b>raw</b>', -1, 503)))
+      .toBe('common.serviceUnavailable')
+    expect(apiErrorMessage(t, new NetworkError()))
+      .toBe('common.networkError')
+    expect(apiErrorMessage(t, new ApiError('<b>raw</b>', 999, 0)))
+      .toBe('common.error')
+  })
+
+  it('keeps exact known message compatibility', () => {
+    expect(apiErrorMessage(t, new ApiError('invalid email or password', 401, 401)))
+      .toBe('auth.invalidCredentials')
+    expect(apiErrorMessage(t, new ApiError('Invalid JSON response', -1, 200)))
+      .toBe('common.invalidResponse')
   })
 })

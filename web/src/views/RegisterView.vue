@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { ApiError } from '@/api/types'
+import { ApiError, NetworkError } from '@/api/types'
 import AuthSplit from '@/components/AuthSplit.vue'
 import Button from '@/components/primitives/Button.vue'
 import CaptchaField from '@/components/primitives/CaptchaField.vue'
@@ -15,6 +15,7 @@ import { useSettingsStore } from '@/stores/settings'
 type SignupStep = 'sendCode' | 'register'
 type SignupFailureReason =
   | 'emailExists'
+  | 'invitationInvalid'
   | 'rateLimited'
   | 'verifyRateLimited'
   | 'serviceUnavailable'
@@ -88,9 +89,11 @@ function showSignupFailure(step: SignupStep, cause: unknown): void {
     reason = step === 'register' && settings.emailVerifyRequired ? 'verifyRateLimited' : 'rateLimited'
   } else if (status >= 500) reason = 'serviceUnavailable'
   else if (status === 400 || status === 422) {
-    if (step === 'sendCode') reason = 'checkEmail'
+    if (step === 'register' && cause instanceof ApiError && cause.reason === 'INVITATION_CODE_INVALID') {
+      reason = 'invitationInvalid'
+    } else if (step === 'sendCode') reason = 'checkEmail'
     else reason = settings.emailVerifyRequired ? 'checkVerificationCode' : 'checkDetails'
-  } else if (cause instanceof TypeError) reason = 'networkError'
+  } else if (cause instanceof NetworkError) reason = 'networkError'
   signupFailure.value = { step, reason }
 }
 

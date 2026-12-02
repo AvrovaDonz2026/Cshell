@@ -14,16 +14,23 @@ const DEFAULT_UNLINK_CONFIRM_TTL_SECONDS = 60;
 // Only HTTP 401/403 are terminal authentication failures in the Sub2API contract.
 // Non-zero envelopes, 5xx, timeouts, network failures, and malformed bodies are transient.
 class UpstreamError extends Error {
-  constructor(path, responseStatus, envelopeCode) {
+  constructor(path, responseStatus, envelopeCode, upstreamReason) {
     super(`Sub2API ${path} rejected`);
     this.name = 'UpstreamError';
     this.path = path;
     this.responseStatus = responseStatus;
     this.envelopeCode = envelopeCode;
+    this.upstreamReason = upstreamReason;
   }
 }
 
 class UpstreamTransientError extends Error {}
+
+const LOGIN_CAPTCHA_REASONS = new Set([
+  'TURNSTILE_VERIFICATION_FAILED',
+  'TENCENT_CAPTCHA_VERIFICATION_FAILED',
+  'ALIYUN_CAPTCHA_VERIFICATION_FAILED',
+]);
 
 const isAuthRejection = error => error instanceof UpstreamError && (error.responseStatus === 401 || error.responseStatus === 403);
 
@@ -126,8 +133,9 @@ function formatAccount(locale, profile) {
 async function api(path, options = {}) {
   const response = await fetchImpl(new URL(path, apiBase), { ...options, signal: AbortSignal.timeout(10000), cache: 'no-store' });
   const body = await response.json().catch(() => null);
-  if (!response.ok) throw new UpstreamError(path, response.status, body?.code ?? null);
-  if (body?.code !== 0) throw new UpstreamError(path, response.status, body?.code ?? null);
+  const reason = typeof body?.reason === 'string' ? body.reason : null;
+  if (!response.ok) throw new UpstreamError(path, response.status, body?.code ?? null, reason);
+  if (body?.code !== 0) throw new UpstreamError(path, response.status, body?.code ?? null, reason);
   return body.data;
 }
 
@@ -298,9 +306,43 @@ const server = http.createServer(async (req, res) => {
     if (!safeSecret(req.headers.authorization, internalToken)) { res.writeHead(401).end(); return; }
     if (!body || typeof body !== 'object' || Array.isArray(body) || !Number.isSafeInteger(body.sub2api_user_id) || typeof body.email !== 'string' || typeof body.password !== 'string' || body.password.length < 1 || body.password.length > 1024 || typeof body.telegram_chat_id !== 'string' || !/^[1-9][0-9]{0,15}$/.test(body.telegram_chat_id)) { res.writeHead(400).end(); return; }
     const password = body.password; body.password = ''; delete body.password;
-    const login = await api('/api/v1/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: body.email, password }) });
+    let login;
+    try {
+      login = await api('/api/v1/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: body.email, password }) });
+    } catch (error) {
+      // Only the upstream login call maps credential/login restriction responses. Profile
+      // identity checks, infrastructure failures, and 5xx auth responses keep their semantics.
+      if (error instanceof UpstreamError && error.responseStatus === 401) {
+        res.writeHead(422, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'invalid_credentials' }));
+        return;
+      }
+      if (error instanceof UpstreamError && error.responseStatus === 403) {
+        res.writeHead(422, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'login_rejected' }));
+        return;
+      }
+      if (error instanceof UpstreamError && error.responseStatus === 429) {
+        res.writeHead(429, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'rate_limited' }));
+        return;
+      }
+      if (error instanceof UpstreamError && error.responseStatus === 400 && error.upstreamReason && LOGIN_CAPTCHA_REASONS.has(error.upstreamReason)) {
+        // Confirmed login captcha rejection only. Never solve/bypass captcha or echo upstream detail.
+        res.writeHead(422, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'captcha_required' }));
+        return;
+      }
+      throw error;
+    }
+    if (login?.requires_2fa === true) {
+      // The explicit TOTP challenge is not a completed login. Never echo or persist its temp token.
+      res.writeHead(422, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ error: 'two_factor_required' }));
+      return;
+    }
+    if (typeof login?.access_token !== 'string' || !login.access_token ||
+        typeof login?.refresh_token !== 'string' || !login.refresh_token) {
+      // No explicit challenge means an incomplete token pair is an invalid upstream response.
+      throw new Error('invalid login response');
+    }
     const profile = await api('/api/v1/user/profile', { headers: { authorization: `Bearer ${login.access_token}` } });
-    if (profile.id !== body.sub2api_user_id || profile.email.toLowerCase() !== body.email.toLowerCase() || !login.access_token || !login.refresh_token) { res.writeHead(403).end(); return; }
+    if (profile.id !== body.sub2api_user_id || profile.email.toLowerCase() !== body.email.toLowerCase()) { res.writeHead(403).end(); return; }
     const issued = await core.issue({ id: profile.id, email: profile.email, access_token: login.access_token, refresh_token: login.refresh_token, access_expires_at: Date.now() + Number(login.expires_in || 86400) * 1000 }, body.telegram_chat_id);
     res.writeHead(201, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(issued));
   } catch (error) {

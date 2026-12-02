@@ -21,11 +21,11 @@ function okEnvelope(data: unknown) {
   }
 }
 
-function errorEnvelope(status: number, message: string) {
+function errorEnvelope(status: number, message: string, reason?: string) {
   return {
     ok: false,
     status,
-    text: async () => JSON.stringify({ code: status, message }),
+    text: async () => JSON.stringify({ code: status, message, ...(reason ? { reason } : {}) }),
   }
 }
 
@@ -162,6 +162,99 @@ describe('signup failure dialog', () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(email.element.value).toBe('used@example.invalid')
     expect(document.activeElement).toBe(email.element)
+  })
+
+  it.each([
+    {
+      status: 409,
+      title: 'Email already registered',
+      text: 'This email address is already associated with an account. Sign in if it is yours, or go back to use a different email address.',
+      signIn: true,
+    },
+    {
+      status: 429,
+      title: 'Could not complete registration',
+      text: 'Too many attempts. Wait a moment, then try again.',
+      signIn: false,
+    },
+    {
+      status: 500,
+      title: 'Could not complete registration',
+      text: 'The service could not process the request. Try again shortly.',
+      signIn: false,
+    },
+    {
+      status: 400,
+      title: 'Could not complete registration',
+      text: 'Check your email address, password, and any invitation code, then try again.',
+      signIn: false,
+    },
+    {
+      status: 422,
+      title: 'Could not complete registration',
+      text: 'Check your email address, password, and any invitation code, then try again.',
+      signIn: false,
+    },
+  ])('keeps reasonless registration failures useful for HTTP $status', async ({ status, title, text, signIn }) => {
+    const privateMessage = '<b>private server details</b>'
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(status, privateMessage))
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('new@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/v1/auth/register', expect.objectContaining({ method: 'POST' }))
+    const dialog = getDialog()
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe(title)
+    expect(dialog.textContent).toContain(text)
+    expect(dialog.textContent).not.toContain('private server details')
+    const buttons = Array.from(dialog.querySelectorAll('button'), (button) => button.textContent?.trim())
+    expect(buttons).toEqual(signIn ? ['Back to edit', 'Go to sign in'] : ['Back to edit'])
+  })
+
+  it('shows localized network feedback for fetch transport failures', async () => {
+    const request = vi.fn<FetchMock>(async () => { throw new TypeError('offline') })
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('new@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const dialog = getDialog()
+    expect(dialog.textContent).toContain('Check your internet connection, then try again.')
+    expect(dialog.textContent).not.toContain('offline')
+  })
+
+  it('uses the canonical invitation reason instead of matching upstream English', async () => {
+    const rawMessage = 'Provider wording that differs from the legacy invitation message'
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(400, rawMessage, 'INVITATION_CODE_INVALID'))
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('invited@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const dialog = getDialog()
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe('Could not complete registration')
+    expect(dialog.textContent).toContain(en.auth.signupFailure.invitationInvalid)
+    expect(dialog.textContent).toContain(en.auth.invitationInvalid)
+    expect(dialog.textContent).not.toContain(rawMessage)
+    const buttons = Array.from(dialog.querySelectorAll('button'), (button) => button.textContent?.trim())
+    expect(buttons).toEqual(['Back to edit'])
   })
 })
 
