@@ -13,8 +13,8 @@ import {
   validateKeyQuota,
 } from '@/api/keys'
 import type { ApiKey } from '@/api/types'
-import { ApiError } from '@/api/types'
 import type { KeyList } from '@/composables/useKeyList'
+import { apiErrorMessage } from '@/lib/apiError'
 
 export type KeyField = 'quota' | 'expiry' | 'ip' | 'group'
 
@@ -148,8 +148,7 @@ export function useKeyEditor({ groups, page, error, load }: KeyList) {
 
   function inputErrorMessage(err: unknown): string {
     if (err instanceof KeyInputError) return t(err.messageKey)
-    if (err instanceof ApiError || err instanceof Error) return err.message
-    return t('common.error')
+    return apiErrorMessage(t, err)
   }
 
   async function onCreate(): Promise<void> {
@@ -262,7 +261,7 @@ export function useKeyEditor({ groups, page, error, load }: KeyList) {
       deleteTarget.value = null
       await load(page.value)
     } catch (err) {
-      error.value = err instanceof ApiError || err instanceof Error ? err.message : t('common.error')
+      error.value = apiErrorMessage(t, err)
     } finally {
       deleting.value = false
     }

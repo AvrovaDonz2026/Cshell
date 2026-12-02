@@ -17,6 +17,8 @@ const props = withDefaults(
     scale: HeatmapScale
     series: TrendSeries
     metric: HeatmapMetric
+    metricLabel?: string
+    locale?: string
     hourCells?: HeatmapHourCell[]
     dayCells?: HeatmapDayCell[]
     monthCells?: HeatmapMonthCell[]
@@ -37,6 +39,8 @@ const props = withDefaults(
     maxValue: 0,
     compact: false,
     viewMode: 'heatmap',
+    metricLabel: '',
+    locale: 'en',
   },
 )
 
@@ -51,6 +55,8 @@ const heatmapProps = computed(() => ({
   weekdayLabels: props.weekdayLabels,
   maxValue: props.maxValue,
   metric: props.metric,
+  metricLabel: props.metricLabel,
+  locale: props.locale,
   compact: props.compact,
   translate: props.translate,
 }))
@@ -61,6 +67,8 @@ const heatmapProps = computed(() => ({
     v-if="viewMode === 'line'"
     :series="series"
     :metric="metric"
+    :metric-label="metricLabel"
+    :locale="locale"
     :compact="compact"
     :translate="translate"
   />

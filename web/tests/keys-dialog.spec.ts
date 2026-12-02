@@ -263,6 +263,10 @@ describe('KeysView dialogs', () => {
     expect(text).toContain('Quota used: 12.5 / 100')
     expect(text).toContain('Quota used: 4 / —')
     expect(text).toContain('IP allow/deny: 1 / 1')
-    expect(text).toContain('2027-01-01T00:00:00Z')
+    expect(text).toContain(
+      new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }).format(
+        new Date('2027-01-01T00:00:00Z'),
+      ),
+    )
   })
 })

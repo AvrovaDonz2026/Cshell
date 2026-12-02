@@ -16,9 +16,11 @@ import {
   type NormalizedOrderStatus,
 } from '@/lib/payment'
 import { useAuthStore } from '@/stores/auth'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatDateTime, formatMoney } from '@/lib/format'
 import { useThemeStore } from '@/stores/theme'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -81,9 +83,7 @@ const isTerminal = computed(() => isTerminalStatus(normalizedStatus.value))
 
 const amountText = computed(() => {
   const value = status.value?.pay_amount ?? status.value?.amount
-  if (value == null) return ''
-  const currency = status.value?.currency
-  return currency ? `${value} ${currency}` : String(value)
+  return value == null ? '' : formatMoney(value, status.value?.currency, locale.value)
 })
 
 const canPoll = computed(
@@ -154,10 +154,7 @@ async function refresh(manual = false): Promise<void> {
   } catch (err) {
     if (!guard.isCurrent(generation) || disposed) return
     if (local.signal.aborted) return
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     if (guard.isCurrent(generation) && !disposed) {
       loading.value = false
@@ -243,7 +240,7 @@ const ordersLink = computed(() =>
         {{ t('paymentResult.amount') }}: {{ amountText }}
       </p>
       <p v-if="status?.expires_at" class="meta">
-        {{ t('paymentResult.expires') }}: {{ status.expires_at }}
+        {{ t('paymentResult.expires') }}: {{ formatDateTime(status.expires_at, locale) }}
       </p>
       <EmptyState v-if="error" tone="danger">{{ error }}</EmptyState>
       <p v-if="pollBudgetExhausted && !isTerminal" class="hint caption" role="status">

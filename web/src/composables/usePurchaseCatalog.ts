@@ -1,5 +1,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatMoney, formatNumber } from '@/lib/format'
 import {
   fetchCheckoutInfo,
   fetchPaymentConfig,
@@ -13,7 +15,6 @@ import type {
   PaymentMethodInfo,
   PaymentPlan,
 } from '@/api/types'
-import { ApiError } from '@/api/types'
 import type { PurchaseTab } from '@/composables/usePurchaseOrder'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
@@ -23,7 +24,7 @@ import { useSettingsStore } from '@/stores/settings'
  * banners those results produce. Order confirmation stays in `usePurchaseOrder`.
  */
 export function usePurchaseCatalog() {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const settings = useSettingsStore()
   const auth = useAuthStore()
 
@@ -133,8 +134,7 @@ export function usePurchaseCatalog() {
   const rechargeDisabled = computed(() => !settings.paymentEnabled || balanceDisabled.value)
 
   function errText(err: unknown): string {
-    if (err instanceof ApiError || err instanceof Error) return err.message
-    return t('common.error')
+    return apiErrorMessage(t, err)
   }
 
   async function resolvePlans(info: CheckoutInfo | null): Promise<void> {
@@ -190,14 +190,14 @@ export function usePurchaseCatalog() {
   const balanceText = computed(() => {
     const value = auth.user?.balance
     if (typeof value !== 'number') return '—'
-    const currency = config.value?.currency || settings.settings?.billing_currency
-    const text = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)
-    return currency ? `${text} ${currency}` : text
+    const rawCurrency = config.value?.currency || settings.settings?.billing_currency
+    const currency = typeof rawCurrency === 'string' ? rawCurrency : undefined
+    return formatMoney(value, currency, locale.value)
   })
 
   const rangeText = computed(() => {
     if (globalMin.value === null || globalMax.value === null) return '—'
-    return `${globalMin.value} – ${globalMax.value}`
+    return `${formatNumber(globalMin.value, locale.value)} – ${formatNumber(globalMax.value, locale.value)}`
   })
 
   const selectedMethodLabel = computed(
@@ -207,10 +207,10 @@ export function usePurchaseCatalog() {
   const methodSummary = (info: PaymentMethodInfo): string => {
     const parts: string[] = []
     if (info.currency) parts.push(info.currency)
-    if (typeof info.single_min === 'number') parts.push(`${t('purchase.min')} ${info.single_min}`)
-    if (typeof info.single_max === 'number') parts.push(`${t('purchase.max')} ${info.single_max}`)
+    if (typeof info.single_min === 'number') parts.push(`${t('purchase.min')} ${formatNumber(info.single_min, locale.value)}`)
+    if (typeof info.single_max === 'number') parts.push(`${t('purchase.max')} ${formatNumber(info.single_max, locale.value)}`)
     if (typeof info.daily_remaining === 'number') {
-      parts.push(`${t('purchase.dailyRemaining')} ${info.daily_remaining}`)
+      parts.push(`${t('purchase.dailyRemaining')} ${formatNumber(info.daily_remaining, locale.value)}`)
     }
     return parts.join(' · ')
   }

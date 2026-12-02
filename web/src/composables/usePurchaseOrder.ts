@@ -21,6 +21,8 @@ import {
   type PaymentAmountError,
 } from '@/lib/payment'
 import { classifyQrSource, resolveQrImageSrc } from '@/lib/qr'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatMoney, formatNumber } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth'
 
 export type PurchaseTab = 'subscription' | 'recharge'
@@ -72,7 +74,7 @@ const AMOUNT_ERROR_KEY: Record<PaymentAmountError, string> = {
  * Checkout metadata lives in `usePurchaseCatalog`; this owns timers, abort, QR, and recovery.
  */
 export function usePurchaseOrder(ctx: PurchaseOrderContext) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const router = useRouter()
   const auth = useAuthStore()
 
@@ -152,7 +154,7 @@ export function usePurchaseOrder(ctx: PurchaseOrderContext) {
   const previewAmount = computed(() => {
     const raw = amountInput.value
     const amount = typeof raw === 'number' ? raw : Number(raw)
-    return Number.isFinite(amount) ? amount : '\u2014'
+    return Number.isFinite(amount) ? formatNumber(amount, locale.value) : '—'
   })
 
   const canConfirm = computed(
@@ -183,7 +185,7 @@ export function usePurchaseOrder(ctx: PurchaseOrderContext) {
     const order = pendingOrder.value
     if (!order) return ''
     const value = order.payableAmount ?? order.amount
-    return order.currency ? `${value} ${order.currency}` : String(value)
+    return formatMoney(value, order.currency, locale.value)
   })
   const pendingMethodLabel = computed(() => {
     const order = pendingOrder.value
@@ -203,8 +205,7 @@ export function usePurchaseOrder(ctx: PurchaseOrderContext) {
   })
 
   function messageOf(err: unknown): string {
-    if (err instanceof ApiError || err instanceof Error) return err.message
-    return t('common.error')
+    return apiErrorMessage(t, err)
   }
 
   function stopTicking(): void {

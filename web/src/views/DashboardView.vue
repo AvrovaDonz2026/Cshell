@@ -20,9 +20,10 @@ import {
 } from '@/lib/viewPreference'
 import type { TrendPoint } from '@/api/types'
 import type { ApiKey, DashboardStats, SubscriptionSummary } from '@/api/types'
-import { ApiError } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatMoney as formatLocalizedMoney, formatNumber as formatLocalizedNumber } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()
@@ -67,17 +68,11 @@ const subscription = ref<SubscriptionSummary | null>(null)
 const subscriptionLoading = ref(false)
 
 function formatNumber(value: number | undefined): string {
-  if (value == null || Number.isNaN(value)) return '—'
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(
-    value,
-  )
+  return formatLocalizedNumber(value, locale.value)
 }
 
 function formatMoney(value: number | undefined): string {
-  if (value == null || Number.isNaN(value)) return '—'
-  const currency = settings.settings?.billing_currency
-  const text = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)
-  return currency ? `${text} ${currency}` : text
+  return formatLocalizedMoney(value, settings.settings?.billing_currency, locale.value)
 }
 
 const balanceText = computed(() => formatMoney(auth.user?.balance))
@@ -195,7 +190,7 @@ async function loadDashboardTrend(): Promise<void> {
     const result = await fetchUsageTrend({ start_date: dashboardStart.value, end_date: dashboardEnd.value, granularity: dashboardScale.value === 'hour' ? 'hour' : 'day', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', signal: controller.signal })
     if (generation === dashboardGeneration) dashboardPoints.value = result.trend || []
   } catch (err) {
-    if (generation === dashboardGeneration && !(err instanceof Error && err.name === 'AbortError')) dashboardError.value = err instanceof Error ? err.message : t('common.error')
+    if (generation === dashboardGeneration && !(err instanceof Error && err.name === 'AbortError')) dashboardError.value = apiErrorMessage(t, err)
   } finally {
     if (generation === dashboardGeneration) dashboardLoading.value = false
   }
@@ -214,10 +209,7 @@ async function loadStats(): Promise<void> {
   try {
     stats.value = await fetchDashboardStats()
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
   }

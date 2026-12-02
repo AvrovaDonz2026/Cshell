@@ -3,7 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createTelegramBindingCode, fetchProfile, updatePassword, updateProfile } from '@/api/user'
 import type { User } from '@/api/types'
-import { ApiError } from '@/api/types'
+import { apiErrorMessage, telegramBindingErrorMessage } from '@/lib/apiError'
+import { knownLabel, PROFILE_ROLE_KEYS, PROFILE_STATUS_KEYS } from '@/lib/display'
 import EmptyState from '@/components/EmptyState.vue'
 import PanelCard from '@/components/PanelCard.vue'
 import Button from '@/components/primitives/Button.vue'
@@ -39,10 +40,7 @@ async function load(): Promise<void> {
     profile.value = await fetchProfile()
     username.value = profile.value.username || ''
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
   }
@@ -66,7 +64,7 @@ async function onCreateTelegramCode(): Promise<void> {
     telegramCodeExpires.value = result.expires_in
     telegramMessage.value = t('profile.telegramCodeReady')
   } catch (err) {
-    telegramError.value = err instanceof Error ? err.message : t('common.error')
+    telegramError.value = telegramBindingErrorMessage(t, err)
   } finally {
     creatingTelegramCode.value = false
   }
@@ -93,10 +91,7 @@ async function onSaveUsername(): Promise<void> {
     }
     message.value = t('profile.saved')
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     saving.value = false
   }
@@ -115,10 +110,7 @@ async function onChangePassword(): Promise<void> {
     newPassword.value = ''
     message.value = t('profile.passwordChanged')
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     changingPassword.value = false
   }
@@ -129,8 +121,8 @@ const facts = computed(() => {
   if (!current) return []
   return [
     { label: t('profile.email'), value: current.email },
-    { label: t('profile.role'), value: current.role },
-    { label: t('profile.status'), value: current.status || '—' },
+    { label: t('profile.role'), value: knownLabel(t, current.role, PROFILE_ROLE_KEYS) },
+    { label: t('profile.status'), value: knownLabel(t, current.status, PROFILE_STATUS_KEYS) },
     { label: t('profile.balance'), value: current.balance ?? '—' },
     { label: t('profile.concurrency'), value: current.concurrency ?? '—' },
     { label: t('profile.createdAt'), value: current.created_at || '—' },

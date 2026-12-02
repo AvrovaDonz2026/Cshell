@@ -109,7 +109,7 @@ describe('Profile Telegram binding consumer', () => {
     await form.get('#telegram-password').setValue('wrong-password')
     await form.trigger('submit')
     await flushPromises()
-    expect(form.get('[role="alert"]').text()).toBe('Binding authorization rejected')
+    expect(form.get('[role="alert"]').text()).toBe(en.profile.telegramErrorRejected)
     expect(form.find('.telegram-code').exists()).toBe(false)
     expect(form.get<HTMLInputElement>('#telegram-password').element.value).toBe('')
 

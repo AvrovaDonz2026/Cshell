@@ -17,7 +17,7 @@ const theme = useThemeStore()
         <img :src="logoUrl" width="30" height="30" alt="">
         <span>{{ t('brand.name') }}</span>
       </RouterLink>
-      <div class="auth-header__prefs" aria-label="Preferences">
+      <div class="auth-header__prefs" role="group" :aria-label="t('shell.preferences')">
         <ThemeToggle variant="header" />
         <LocaleSwitcher variant="header" />
       </div>

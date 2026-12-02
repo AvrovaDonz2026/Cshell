@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { apiErrorMessage } from '@/lib/apiError'
+import { knownLabel, SUBSCRIPTION_STATUS_KEYS } from '@/lib/display'
+import { formatDateTime, formatNumber } from '@/lib/format'
 import {
   fetchSubscriptionSummary,
   fetchSubscriptions,
 } from '@/api/billing'
 import type { SubscriptionItem, SubscriptionSummary } from '@/api/types'
-import { ApiError } from '@/api/types'
 import EmptyState from '@/components/EmptyState.vue'
 import PanelCard from '@/components/PanelCard.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const summary = ref<SubscriptionSummary | null>(null)
 const items = ref<SubscriptionItem[]>([])
@@ -30,10 +32,7 @@ onMounted(async () => {
     const fromSummary = sum.subscriptions || []
     items.value = fromSummary.length ? fromSummary : list || []
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
   }
@@ -68,10 +67,10 @@ const activeCount = computed(() => summary.value?.active_count ?? 0)
               {{ item.plan_name || item.name || `#${item.id ?? index + 1}` }}
             </h3>
             <p class="item__meta caption">
-              {{ t('subscriptions.status') }}: <StatusBadge>{{ item.status || '—' }}</StatusBadge>
+              {{ t('subscriptions.status') }}: <StatusBadge>{{ knownLabel(t, item.status, SUBSCRIPTION_STATUS_KEYS) }}</StatusBadge>
             </p>
             <p class="item__meta caption">
-              {{ t('subscriptions.expires') }}: {{ item.expires_at || '—' }}
+              {{ t('subscriptions.expires') }}: {{ formatDateTime(item.expires_at, locale) }}
             </p>
           </li>
         </ul>
@@ -82,11 +81,11 @@ const activeCount = computed(() => summary.value?.active_count ?? 0)
           <dl class="facts">
             <div class="fact">
               <dt class="rubric">{{ t('subscriptions.activeCount') }}</dt>
-              <dd class="fact__value numeric">{{ activeCount }}</dd>
+              <dd class="fact__value numeric">{{ formatNumber(activeCount, locale, 0) }}</dd>
             </div>
             <div class="fact">
               <dt class="rubric">{{ t('subscriptions.totalCount') }}</dt>
-              <dd class="fact__value numeric">{{ items.length }}</dd>
+              <dd class="fact__value numeric">{{ formatNumber(items.length, locale, 0) }}</dd>
             </div>
           </dl>
         </PanelCard>

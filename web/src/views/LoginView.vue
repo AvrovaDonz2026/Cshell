@@ -9,6 +9,7 @@ import Input from '@/components/primitives/Input.vue'
 import { redirectAdminToUpstream } from '@/lib/adminRedirect'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
+import { apiErrorMessage } from '@/lib/apiError'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -54,7 +55,7 @@ async function onSubmit(): Promise<void> {
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Login failed'
+    error.value = apiErrorMessage(t, err)
   } finally {
     pending.value = false
     captchaToken.value = ''

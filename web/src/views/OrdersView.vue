@@ -3,7 +3,6 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cancelOrder, fetchMyOrders } from '@/api/billing'
 import type { PaymentOrder } from '@/api/types'
-import { ApiError } from '@/api/types'
 import DataTable from '@/components/DataTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FilterToolbar from '@/components/FilterToolbar.vue'
@@ -12,8 +11,10 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import Button from '@/components/primitives/Button.vue'
 import Input from '@/components/primitives/Input.vue'
 import { normalizeOrderStatus, type NormalizedOrderStatus } from '@/lib/payment'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatDateTime, formatMoney, formatNumber } from '@/lib/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const STATUS_FILTERS = [
   'all',
@@ -68,9 +69,7 @@ function statusText(order: PaymentOrder): string {
 
 function formatAmount(order: PaymentOrder): string {
   const amount = order.pay_amount ?? order.amount
-  if (amount == null) return '—'
-  const currency = order.currency
-  return currency ? `${amount} ${currency}` : String(amount)
+  return formatMoney(amount, order.currency, locale.value)
 }
 
 const paidTotal = computed(() =>
@@ -85,19 +84,19 @@ const paidTotal = computed(() =>
 const summary = computed(() => [
   {
     label: t('orders.summaryCount'),
-    value: String(total.value),
+    value: formatNumber(total.value, locale.value, 0),
   },
   {
     label: t('orders.summaryPending'),
-    value: String(
+    value: formatNumber(
       orders.value.filter((order) => normalized(order) === 'pending').length,
+      locale.value,
+      0,
     ),
   },
   {
     label: t('orders.summaryPaidValue'),
-    value: new Intl.NumberFormat(undefined, {
-      maximumFractionDigits: 2,
-    }).format(paidTotal.value),
+    value: formatNumber(paidTotal.value, locale.value),
   },
 ])
 
@@ -144,10 +143,7 @@ async function load(nextPage = page.value): Promise<void> {
     pages.value = Math.max(1, data.pages || 1)
     total.value = typeof data.total === 'number' ? data.total : orders.value.length
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
   }
@@ -161,10 +157,7 @@ async function onCancel(order: PaymentOrder): Promise<void> {
     await cancelOrder(order.id)
     await load(page.value)
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     cancellingId.value = null
   }
@@ -236,7 +229,7 @@ onMounted(() => {
           </template>
           <tr v-for="order in visibleOrders" :key="order.id">
             <td class="mono">{{ order.id }}</td>
-            <td class="table-end numeric">{{ order.amount }}{{ order.currency ? ` ${order.currency}` : '' }}</td>
+            <td class="table-end numeric">{{ formatMoney(order.amount, order.currency, locale) }}</td>
             <td class="table-end numeric">{{ formatAmount(order) }}</td>
             <td>
               <StatusBadge
@@ -247,7 +240,7 @@ onMounted(() => {
                 {{ statusText(order) }}
               </StatusBadge>
               <span
-                v-if="order.status && order.status !== statusText(order)"
+                v-if="order.status && normalized(order) === 'unknown'"
                 class="status-raw caption"
               >
                 {{ order.status }}
@@ -258,9 +251,9 @@ onMounted(() => {
             <td class="mono trade-no">
               {{ order.out_trade_no || '—' }}
             </td>
-            <td class="order-date">{{ order.created_at || '—' }}</td>
-            <td class="order-date">{{ order.expires_at || '—' }}</td>
-            <td class="order-date">{{ order.paid_at || '—' }}</td>
+            <td class="order-date">{{ formatDateTime(order.created_at, locale) }}</td>
+            <td class="order-date">{{ formatDateTime(order.expires_at, locale) }}</td>
+            <td class="order-date">{{ formatDateTime(order.paid_at, locale) }}</td>
             <td class="table__actions table-end">
               <Button
                 v-if="isPending(order)"

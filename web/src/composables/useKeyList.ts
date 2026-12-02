@@ -2,7 +2,7 @@ import { computed, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue
 import { useI18n } from 'vue-i18n'
 import { fetchAvailableGroups, fetchKeys } from '@/api/keys'
 import type { ApiGroup, ApiKey } from '@/api/types'
-import { ApiError } from '@/api/types'
+import { apiErrorMessage } from '@/lib/apiError'
 
 export interface KeyList {
   keys: Ref<ApiKey[]>
@@ -47,8 +47,7 @@ export function useKeyList(): KeyList {
       pages.value = Math.max(1, list.pages || 1)
       groups.value = available || []
     } catch (err) {
-      error.value =
-        err instanceof ApiError || err instanceof Error ? err.message : t('common.error')
+      error.value = apiErrorMessage(t, err)
     } finally {
       loading.value = false
     }

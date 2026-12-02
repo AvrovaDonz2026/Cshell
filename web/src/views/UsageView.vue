@@ -3,7 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { fetchUsageLogs, fetchUsageTrend } from '@/api/usage'
 import type { TrendResponse, UsageLog } from '@/api/types'
-import { ApiError } from '@/api/types'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatNumber as formatLocaleNumber } from '@/lib/format'
 import DataTable from '@/components/DataTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FilterToolbar from '@/components/FilterToolbar.vue'
@@ -98,6 +99,7 @@ const metrics: { id: HeatmapMetric; labelKey: string }[] = [
   { id: 'cost', labelKey: 'usage.metricCost' },
   { id: 'actual_cost', labelKey: 'usage.metricActualCost' },
 ]
+const metricLabel = computed(() => t(metrics.find((item) => item.id === metric.value)?.labelKey ?? 'usage.metricRequests'))
 
 const weekdayLabels = computed(() => [
   t('usage.weekdays.sun'),
@@ -131,9 +133,7 @@ const rangeErrorText = computed(() =>
 
 function formatNumber(value: number | undefined): string {
   if (value == null || Number.isNaN(value)) return '—'
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(
-    value,
-  )
+  return formatLocaleNumber(value, locale.value, 4)
 }
 
 function isAbortError(err: unknown): boolean {
@@ -195,10 +195,7 @@ async function loadTrend(gen: number): Promise<void> {
   } catch (err) {
     if (isAbortError(err) || gen !== loadGen) return
     trend.value = null
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     if (gen === loadGen) {
       loading.value = false
@@ -229,10 +226,7 @@ async function loadLogs(gen: number, nextPage = logsPage.value): Promise<void> {
   } catch (err) {
     if (isAbortError(err) || gen !== loadGen) return
     logs.value = []
-    logsError.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    logsError.value = apiErrorMessage(t, err)
   } finally {
     if (gen === loadGen) {
       logsLoading.value = false
@@ -425,6 +419,8 @@ onMounted(() => {
           :scale="scale"
           :series="trendSeries"
           :metric="metric"
+          :metric-label="metricLabel"
+          :locale="locale"
           :hour-cells="hourCells"
           :day-cells="dayCells"
           :month-cells="monthCells"

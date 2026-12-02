@@ -9,8 +9,9 @@ import Input from '@/components/primitives/Input.vue'
 import Select from '@/components/primitives/Select.vue'
 import { usePurchaseCatalog } from '@/composables/usePurchaseCatalog'
 import { usePurchaseOrder } from '@/composables/usePurchaseOrder'
+import { formatDateTime, formatMoney, formatValidity } from '@/lib/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const catalog = usePurchaseCatalog()
 const {
   tab,
@@ -154,11 +155,11 @@ const {
               <dl class="plan__facts">
                 <div>
                   <dt>{{ t('purchase.price') }}</dt>
-                  <dd>{{ plan.price }} {{ plan.currency || 'USD' }}</dd>
+                  <dd>{{ formatMoney(plan.price, plan.currency || 'USD', locale) }}</dd>
                 </div>
                 <div v-if="plan.validity_days">
                   <dt>{{ t('purchase.validity') }}</dt>
-                  <dd>{{ plan.validity_days }} {{ plan.validity_unit || 'day' }}</dd>
+                  <dd>{{ formatValidity(locale, plan.validity_days, plan.validity_unit || 'day', t) }}</dd>
                 </div>
               </dl>
               <ul v-if="plan.features?.length" class="features">
@@ -253,7 +254,7 @@ const {
           {{ t('purchase.pendingExpires') }}: {{ pendingCountdown }}
         </p>
         <p v-else-if="pendingOrder.expiresAt" class="hint">
-          {{ t('purchase.pendingExpiresAt') }}: {{ pendingOrder.expiresAt }}
+          {{ t('purchase.pendingExpiresAt') }}: {{ formatDateTime(pendingOrder.expiresAt, locale) }}
         </p>
 
         <div v-if="pendingOrder.qrImageSrc" class="qr">

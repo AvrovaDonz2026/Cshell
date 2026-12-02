@@ -26,7 +26,7 @@ describe('shared HeatmapGrid', () => {
     const usageRendering = render([...cells])
     const labels = (wrapper: typeof dashboardRendering) => wrapper.findAll('[role="gridcell"]').map((cell) => cell.attributes('aria-label'))
     expect(labels(dashboardRendering)).toEqual(labels(usageRendering))
-    expect(labels(dashboardRendering)).toContain('2026-11-02; 0 requests; 0 requests;')
+    expect(labels(dashboardRendering)).toContain('2026-11-02; 0 requests')
     expect(labels(dashboardRendering)).toContain('2026-11-03; Missing')
     expect(labels(dashboardRendering).some((label) => label?.endsWith('; Outside'))).toBe(true)
   })

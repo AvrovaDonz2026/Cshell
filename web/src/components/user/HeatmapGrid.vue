@@ -1,10 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { heatmapLevel, type HeatmapDayCell, type HeatmapHourCell, type HeatmapMetric, type HeatmapMonthCell, type HeatmapScale, type MonthLabel } from '@/utils/heatmap'
+import { formatNumber, formatRequestCount } from '@/lib/format'
 
 const WEEKDAY_RAIL_REM = 2
 const GRID_GAP_REM = 0.35
 /** Month labels align with the day-grid columns: rail width + column gap. */
 const MONTH_LABELS_LEFT_REM = WEEKDAY_RAIL_REM + GRID_GAP_REM
+const METRIC_KEYS: Record<HeatmapMetric, string> = {
+  requests: 'usage.metricRequests',
+  tokens: 'usage.metricTokens',
+  input: 'usage.metricInput',
+  output: 'usage.metricOutput',
+  cost: 'usage.metricCost',
+  actual_cost: 'usage.metricActualCost',
+}
 
 const props = withDefaults(
   defineProps<{
@@ -17,10 +27,12 @@ const props = withDefaults(
     weekdayLabels: string[]
     maxValue: number
     metric: HeatmapMetric
-    translate: (key: string) => string
+    metricLabel?: string
+    locale?: string
+    translate: (key: string, params?: Record<string, unknown>) => string
     compact?: boolean
   }>(),
-  { compact: false },
+  { compact: false, metricLabel: '', locale: 'en' },
 )
 
 const dayLayoutStyle = {
@@ -28,19 +40,34 @@ const dayLayoutStyle = {
   gap: `${GRID_GAP_REM}rem`,
 }
 
+const displayMetric = computed(() => {
+  if (props.metricLabel) return props.metricLabel
+  const key = METRIC_KEYS[props.metric]
+  const text = props.translate(key)
+  return text === key ? props.metric : text
+})
+
+function requestCount(count: number): string {
+  return formatRequestCount(props.locale, count, props.translate)
+}
+function metricSummary(value: number, requests: number): string {
+  const metricValue = `${formatNumber(value, props.locale, 4)} ${displayMetric.value}`
+  return props.metric === 'requests' ? metricValue : `${metricValue}; ${requestCount(requests)}`
+}
+
 function hourLabel(cell: HeatmapHourCell): string {
   const base = `${String(cell.hour).padStart(2, '0')}:00`
   if (!cell.point) return `${base}; ${props.translate('usage.missing')}`
-  return `${base}; ${cell.value} ${props.metric}; ${cell.point.requests} requests;`
+  return `${base}; ${metricSummary(cell.value, cell.point.requests)}`
 }
 function dayLabel(cell: HeatmapDayCell): string {
   if (!cell.inRange) return `${cell.date}; ${props.translate('usage.outside')}`
   if (!cell.point) return `${cell.date}; ${props.translate('usage.missing')}`
-  return `${cell.date}; ${cell.value} ${props.metric}; ${cell.point.requests} requests;`
+  return `${cell.date}; ${metricSummary(cell.value, cell.point.requests)}`
 }
 function monthLabel(cell: HeatmapMonthCell): string {
   if (!cell.point) return `${cell.key}; ${props.translate('usage.missing')}`
-  return `${cell.key}; ${cell.value} ${props.metric}; ${cell.point.requests} requests;`
+  return `${cell.key}; ${metricSummary(cell.value, cell.point.requests)}`
 }
 </script>
 <template>

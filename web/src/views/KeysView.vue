@@ -12,8 +12,10 @@ import Select from '@/components/primitives/Select.vue'
 import TextArea from '@/components/primitives/TextArea.vue'
 import { useKeyEditor } from '@/composables/useKeyEditor'
 import { useKeyList } from '@/composables/useKeyList'
+import { knownLabel, KEY_STATUS_KEYS } from '@/lib/display'
+import { formatDateTime, formatNumber } from '@/lib/format'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const list = useKeyList()
 const { keys, page, pages, statusFilter, loading, error, statusFilterOptions, load } = list
 const {
@@ -57,8 +59,8 @@ function ipCount(list: string[] | undefined): number {
 
 function quotaText(item: ApiKey): string {
   const used = item.quota_used ?? 0
-  if (item.quota == null) return `${used} / —`
-  return `${used} / ${item.quota}`
+  if (item.quota == null) return `${formatNumber(used, locale.value, 4)} / —`
+  return `${formatNumber(used, locale.value, 4)} / ${formatNumber(item.quota, locale.value, 4)}`
 }
 </script>
 
@@ -92,7 +94,7 @@ function quotaText(item: ApiKey): string {
           <li v-for="item in keys" :key="item.id" class="key-row">
             <div class="key-row__identity">
               <h2 class="key-row__name">{{ item.name }}</h2>
-              <p class="meta">{{ t('keys.status') }}: {{ item.status || '—' }}</p>
+              <p class="meta">{{ t('keys.status') }}: {{ knownLabel(t, item.status, KEY_STATUS_KEYS) }}</p>
             </div>
 
             <dl class="key-row__meta">
@@ -106,11 +108,11 @@ function quotaText(item: ApiKey): string {
               </div>
               <div class="meta-cell">
                 <dt class="meta-cell__label">{{ t('keys.ipCountLabel') }}</dt>
-                <dd class="meta-cell__value">{{ ipCount(item.ip_whitelist) }} / {{ ipCount(item.ip_blacklist) }}</dd>
+                <dd class="meta-cell__value">{{ formatNumber(ipCount(item.ip_whitelist), locale, 0) }} / {{ formatNumber(ipCount(item.ip_blacklist), locale, 0) }}</dd>
               </div>
               <div class="meta-cell">
                 <dt class="meta-cell__label">{{ t('keys.expires') }}</dt>
-                <dd class="meta-cell__value">{{ item.expires_at || '—' }}</dd>
+                <dd class="meta-cell__value">{{ formatDateTime(item.expires_at, locale) }}</dd>
               </div>
               <div class="meta-cell">
                 <dt class="meta-cell__label">{{ t('keys.created') }}</dt>
