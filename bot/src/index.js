@@ -11,6 +11,22 @@ const TELEGRAM_HTTP_CUSHION_MS = 10_000;
 const TELEGRAM_QUICK_TIMEOUT_MS = 15_000;
 const DEFAULT_UNLINK_CONFIRM_TTL_SECONDS = 60;
 
+// Only HTTP 401/403 are terminal authentication failures in the Sub2API contract.
+// Non-zero envelopes, 5xx, timeouts, network failures, and malformed bodies are transient.
+class UpstreamError extends Error {
+  constructor(path, responseStatus, envelopeCode) {
+    super(`Sub2API ${path} rejected`);
+    this.name = 'UpstreamError';
+    this.path = path;
+    this.responseStatus = responseStatus;
+    this.envelopeCode = envelopeCode;
+  }
+}
+
+class UpstreamTransientError extends Error {}
+
+const isAuthRejection = error => error instanceof UpstreamError && (error.responseStatus === 401 || error.responseStatus === 403);
+
 // Telegram long polling holds the HTTP request for the same 25 seconds advertised in getUpdates;
 // the HTTP deadline only needs a bounded cushion on top of that shared value.
 export function telegramTimeoutMs(method) {
@@ -110,7 +126,8 @@ function formatAccount(locale, profile) {
 async function api(path, options = {}) {
   const response = await fetchImpl(new URL(path, apiBase), { ...options, signal: AbortSignal.timeout(10000), cache: 'no-store' });
   const body = await response.json().catch(() => null);
-  if (!response.ok || body?.code !== 0) throw new Error(`Sub2API ${path} rejected`);
+  if (!response.ok) throw new UpstreamError(path, response.status, body?.code ?? null);
+  if (body?.code !== 0) throw new UpstreamError(path, response.status, body?.code ?? null);
   return body.data;
 }
 
@@ -119,24 +136,36 @@ async function refreshSession(session) {
   const existing = refreshInFlight.get(String(session.id));
   if (existing) return existing;
   const operation = (async () => {
+    let refreshed;
     try {
-      const refreshed = await api('/api/v1/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: session.refresh_token }) });
-      if (!refreshed?.access_token || !refreshed?.refresh_token) throw new Error('invalid refresh response');
-      const profile = await api('/api/v1/user/profile', { headers: { authorization: `Bearer ${refreshed.access_token}` } });
-      if (profile.id !== session.id) throw new Error('session identity changed');
-      const next = { access_token: refreshed.access_token, refresh_token: refreshed.refresh_token, access_expires_at: Date.now() + Number(refreshed.expires_in || 86400) * 1000 };
-      if (!await core.updateTokens(session.id, next)) {
-        const current = await core.getSessionForChat(session.chat_id);
-        if (current?.id === session.id && current.refresh_token !== session.refresh_token && current.access_expires_at > Date.now()) return current;
-        throw new Error('session rotation lost race');
+      refreshed = await api('/api/v1/auth/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: session.refresh_token }) });
+    } catch (error) {
+      if (isAuthRejection(error)) {
+        await core.unbindChat(session.chat_id, session.id, session.refresh_token);
+        return null;
       }
-      return { ...session, ...next };
-    } catch {
-      const current = await core.getSessionForChat(session.chat_id);
-      if (current?.id === session.id && current.refresh_token !== session.refresh_token && current.access_expires_at > Date.now()) return current;
-      await core.unbindChat(session.chat_id, session.id, session.refresh_token);
-      return null;
+      throw new UpstreamTransientError('refresh unavailable');
     }
+    if (typeof refreshed?.access_token !== 'string' || !refreshed.access_token ||
+        typeof refreshed?.refresh_token !== 'string' || !refreshed.refresh_token) {
+      throw new UpstreamTransientError('invalid refresh response');
+    }
+    const expiresIn = Number(refreshed.expires_in);
+    const next = {
+      access_token: refreshed.access_token,
+      refresh_token: refreshed.refresh_token,
+      access_expires_at: Date.now() + (Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 86400) * 1000,
+    };
+    // Persist a successful rotation before the only identity-bearing profile lookup: the
+    // upstream has already consumed the old refresh token, so a later transient profile
+    // failure must not force a rebind.
+    if (!await core.updateTokens(session.id, next)) {
+      const current = await core.getSessionForChat(session.chat_id);
+      if (!current || current.id !== session.id) return null;
+      if (current.access_expires_at > Date.now()) return current;
+      throw new UpstreamTransientError('session rotation lost race');
+    }
+    return { ...session, ...next };
   })();
   refreshInFlight.set(String(session.id), operation);
   try { return await operation; } finally { refreshInFlight.delete(String(session.id)); }
@@ -147,17 +176,31 @@ async function account(chatId, locale) {
   let session = await core.getSessionForChat(chatId);
   if (!session) return send(chatId, t.authExpired);
   if (session.access_expires_at <= Date.now()) {
-    session = await refreshSession(session);
+    try {
+      session = await refreshSession(session);
+    } catch (error) {
+      if (error instanceof UpstreamTransientError) return send(chatId, t.temporaryError);
+      throw error;
+    }
     if (!session) return send(chatId, t.authExpired);
   }
   let profile;
   try {
     profile = await api('/api/v1/user/profile', { headers: { authorization: `Bearer ${session.access_token}` } });
-  } catch {
+  } catch (error) {
+    if (isAuthRejection(error)) {
+      await core.unbindChat(chatId, session.id, session.refresh_token);
+      return send(chatId, t.authExpired);
+    }
+    return send(chatId, t.temporaryError);
+  }
+  const wellFormed = profile && typeof profile === 'object' && !Array.isArray(profile) &&
+    Number.isSafeInteger(profile.id) && profile.id > 0 && typeof profile.email === 'string' && profile.email.length > 0;
+  if (!wellFormed) return send(chatId, t.temporaryError);
+  if (profile.id !== session.id) {
     await core.unbindChat(chatId, session.id, session.refresh_token);
     return send(chatId, t.authExpired);
   }
-  if (profile.id !== session.id) { await core.unbindChat(chatId, session.id, session.refresh_token); return send(chatId, t.authExpired); }
   await send(chatId, formatAccount(locale, profile));
 }
 
@@ -211,13 +254,18 @@ async function handleCallbackQuery(query) {
     if (!session) return send(chatId, t.noLinkedAccount);
     return send(chatId, t.unlinkConfirm, confirmKeyboard(locale, chatId, issueUnlinkConfirmation(chatId, session)));
   }
-  const pending = takeUnlinkConfirmation(chatId, nonce);
+  const pending = action === 'cx' ? null : takeUnlinkConfirmation(chatId, nonce);
+  if (action === 'cx') {
+    // A valid cancel is always acknowledged as cancelled. It only removes a prompt carrying
+    // its own nonce, so an old/replayed cancel cannot revoke a newer confirmation.
+    clearUnlinkConfirmation(chatId, nonce);
+    return send(chatId, t.unlinkCancelled);
+  }
   if (!pending) return send(chatId, t.staleConfirmation);
-  if (action === 'cx') return send(chatId, t.unlinkCancelled);
   // The prompt is bound to the session that existed when it was shown. If the chat was rebound
   // (or the session was replaced) while this callback was in flight, the conditional unbind fails.
   const ok = await core.unbindChat(chatId, pending.userId, undefined, pending.expiresAt);
-  return send(chatId, ok ? t.unlinked : t.noLinkedAccount);
+  return send(chatId, ok ? t.unlinked : t.staleConfirmation);
 }
 
 async function handleUpdate(update) {

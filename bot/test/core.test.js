@@ -128,6 +128,29 @@ async function bindChat({ core, bot }, chatId, userId, languageCode) {
   return code;
 }
 
+async function bindExpired({ core, bot }, chatId, userId, languageCode) {
+  const { code } = await core.issue({ ...user(userId), access_expires_at: Date.now() - 1000 }, String(chatId));
+  await bot.handleUpdate(messageUpdate(chatId, `/start ${code}`, languageCode));
+  return code;
+}
+
+const jsonResponse = (data, { status = 200, code = 0 } = {}) => new Response(
+  JSON.stringify({ code, data }),
+  { status, headers: { 'content-type': 'application/json' } },
+);
+
+const profileFor = id => ({ id, email: `${id}@example.test`, balance: id, status: 'active', role: 'user' });
+const tokensFor = id => ({ access_token: `refresh-access-${id}`, refresh_token: `refresh-refresh-${id}`, expires_in: 3600 });
+
+function transientFailure(mode) {
+  if (mode === 'network') throw new TypeError('network unavailable');
+  if (mode === 'timeout') throw new DOMException('timed out', 'TimeoutError');
+  if (mode === '503') return new Response('upstream unavailable', { status: 503 });
+  if (mode === 'envelope') return jsonResponse(null, { code: 'REFRESH_TOKEN_INVALID' });
+  if (mode === 'malformed') return jsonResponse(null, { code: 0 });
+  throw new Error(`unknown transient mode ${mode}`);
+}
+
 const callbackData = (message, prefix) => message?.reply_markup?.inline_keyboard?.flat().find(button => button.callback_data?.startsWith(prefix))?.callback_data;
 const buttonTexts = message => message?.reply_markup?.inline_keyboard?.flat().map(button => button.text) ?? [];
 
@@ -468,8 +491,12 @@ test('Russian locales, English fallback, and callback locale do not depend on th
     assert.equal(sends.at(-1).text, 'Unlink this Telegram chat from your Cshell account?', 'callback locale must come from the callback sender, not the prior menu');
     assert.deepEqual(buttonTexts(sends.at(-1)), ['Confirm unlink', 'Cancel']);
     const cancel = callbackData(sends.at(-1), 'cx:');
+    const confirm = callbackData(sends.at(-1), 'cf:');
     await bot.handleUpdate(callbackUpdate('901', cancel, { languageCode: 'ru-RU' }));
     assert.equal(sends.at(-1).text, 'Отвязка отменена.');
+    await bot.handleUpdate(callbackUpdate('901', confirm, { languageCode: 'ru' }));
+    assert.equal(sends.at(-1).text, 'Подтверждение устарело. Откройте /menu, чтобы запросить отвязку снова.');
+    assert.equal((await core.getSessionForChat('901')).id, 1002);
 
     await bot.handleUpdate(callbackUpdate('901', 'ac:901', { languageCode: 'ru' }));
     assert.equal(sends.at(-1).text, 'Аккаунт\nID: 1002\nПочта: 1002@example.test\nСтатус: отключён\nБаланс: 1002\nРоль: администратор');
@@ -491,7 +518,7 @@ test('unlink confirmation is one-time, cancellable, superseding, and free of acc
     assert.equal(sends.at(-1).text, 'Unlink cancelled.');
     assert.equal((await core.getSessionForChat('910')).id, 1003);
     await bot.handleUpdate(callbackUpdate('910', confirm));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
     assert.equal((await core.getSessionForChat('910')).id, 1003, 'a cancelled confirmation cannot unlink later');
 
     await bot.handleUpdate(callbackUpdate('910', 'ul:910'));
@@ -500,15 +527,50 @@ test('unlink confirmation is one-time, cancellable, superseding, and free of acc
     const second = callbackData(sends.at(-1), 'cf:');
     assert.notEqual(first, second);
     await bot.handleUpdate(callbackUpdate('910', first));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
     assert.equal((await core.getSessionForChat('910')).id, 1003, 'an old prompt must not unlink the still-linked session');
     await bot.handleUpdate(callbackUpdate('910', second));
     assert.equal(sends.at(-1).text, 'Account unlinked.');
     assert.equal(await core.getSessionForChat('910'), null);
     await bot.handleUpdate(callbackUpdate('910', second));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.', 'confirmation must be consumed once');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.', 'confirmation must be consumed once');
     assert.equal(acks.length, 8);
   });
+});
+
+test('cancel superseded and replayed prompts reply cancelled without consuming newer requests', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '960', 1110);
+    await bot.handleUpdate(callbackUpdate('960', 'ul:960'));
+    const firstCancel = callbackData(sends.at(-1), 'cx:');
+    await bot.handleUpdate(callbackUpdate('960', 'ul:960'));
+    const secondConfirm = callbackData(sends.at(-1), 'cf:');
+    const secondCancel = callbackData(sends.at(-1), 'cx:');
+
+    await bot.handleUpdate(callbackUpdate('960', firstCancel));
+    assert.equal(sends.at(-1).text, 'Unlink cancelled.');
+    assert.equal((await core.getSessionForChat('960')).id, 1110, 'an old cancel must not revoke the newer prompt or session');
+    await bot.handleUpdate(callbackUpdate('960', secondConfirm));
+    assert.equal(sends.at(-1).text, 'Account unlinked.', 'the newer prompt must still be confirmable');
+    assert.equal(await core.getSessionForChat('960'), null);
+    await bot.handleUpdate(callbackUpdate('960', secondCancel));
+    assert.equal(sends.at(-1).text, 'Unlink cancelled.', 'a valid cancelled replay is still acknowledged as cancelled');
+  });
+});
+
+test('cancel on an expired prompt replies cancelled and cannot revive it', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '961', 1111);
+    await bot.handleUpdate(callbackUpdate('961', 'ul:961'));
+    const confirm = callbackData(sends.at(-1), 'cf:');
+    const cancel = callbackData(sends.at(-1), 'cx:');
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await bot.handleUpdate(callbackUpdate('961', cancel));
+    assert.equal(sends.at(-1).text, 'Unlink cancelled.');
+    await bot.handleUpdate(callbackUpdate('961', confirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
+    assert.equal((await core.getSessionForChat('961')).id, 1111);
+  }, { env: { BOT_UNLINK_CONFIRM_TTL_SECONDS: '0.1' } });
 });
 
 test('an unlink confirmation still works after the session rotates its tokens', async () => {
@@ -532,7 +594,7 @@ test('the /unbind command stays immediate and revokes a pending confirmation', a
     assert.equal(sends.at(-1).text, 'Account unlinked.');
     assert.equal(await core.getSessionForChat('915'), null);
     await bot.handleUpdate(callbackUpdate('915', confirm));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
     assert.equal(await core.getSessionForChat('915'), null);
   });
 });
@@ -546,7 +608,7 @@ test('an old confirmation cannot delete a rebound session and expires without re
     await bindChat({ core, bot }, '920', 1005);
     assert.equal((await core.getSessionForChat('920')).id, 1005);
     await bot.handleUpdate(callbackUpdate('920', oldConfirm));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
     assert.equal((await core.getSessionForChat('920')).id, 1005, 'old prompt must not delete a rebound session');
   });
 
@@ -556,9 +618,24 @@ test('an old confirmation cannot delete a rebound session and expires without re
     const confirm = callbackData(sends.at(-1), 'cf:');
     await new Promise(resolve => setTimeout(resolve, 400));
     await bot.handleUpdate(callbackUpdate('940', confirm));
-    assert.equal(sends.at(-1).text, 'This confirmation expired. Send /unbind again.');
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
     assert.equal((await core.getSessionForChat('940')).id, 1006);
   }, { env: { BOT_UNLINK_CONFIRM_TTL_SECONDS: '0.1' } });
+});
+
+test('a stale conditional confirm leaves a replacement session and points to /menu', async () => {
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '921', 1004);
+    await bot.handleUpdate(callbackUpdate('921', 'ul:921'));
+    const oldConfirm = callbackData(sends.at(-1), 'cf:');
+    assert.equal(await core.unbindChat('921'), true);
+    const issued = await core.issue(user(1005), '921');
+    assert.equal((await core.consume(issued.code, '921')).id, 1005);
+
+    await bot.handleUpdate(callbackUpdate('921', oldConfirm));
+    assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
+    assert.equal((await core.getSessionForChat('921')).id, 1005, 'a conditional unbind failure must not delete the replacement session');
+  });
 });
 
 test('group, foreign-sender, foreign-chat, and malformed callbacks are ignored and not acknowledged', async () => {
@@ -582,4 +659,152 @@ test('group, foreign-sender, foreign-chat, and malformed callbacks are ignored a
     assert.equal(acks.length, ackBefore + 1);
     assert.match(sends.at(-1).text, /Email: 1007@example.test/);
   });
+});
+
+test('profile network, timeout, 5xx, envelope, and malformed failures keep the binding and recover', async () => {
+  const modes = ['network', 'timeout', '503', 'envelope', 'malformed'];
+  const pending = modes.slice();
+  let profileCalls = 0;
+  const fetchImpl = async url => {
+    assert.equal(new URL(String(url)).pathname, '/api/v1/user/profile');
+    profileCalls += 1;
+    if (pending.length) return transientFailure(pending.shift());
+    return jsonResponse(profileFor(1101));
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '970', 1101);
+    for (const mode of modes) {
+      await bot.handleUpdate(messageUpdate('970', '/account'));
+      assert.equal(sends.at(-1).text, 'Cshell account service is temporarily unavailable. Try again later.', mode);
+      assert.equal((await core.getSessionForChat('970')).id, 1101, `${mode} must not unbind`);
+    }
+    await bot.handleUpdate(messageUpdate('970', '/account'));
+    assert.match(sends.at(-1).text, /Email: 1101@example.test/);
+    assert.equal(profileCalls, modes.length + 1);
+  }, { fetchImpl });
+});
+
+test('refresh network, timeout, 5xx, envelope, and malformed failures keep the binding and recover', async () => {
+  const modes = ['network', 'timeout', '503', 'envelope', 'malformed'];
+  const pending = modes.slice();
+  let refreshCalls = 0;
+  let profileCalls = 0;
+  const fetchImpl = async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/v1/auth/refresh') {
+      refreshCalls += 1;
+      if (pending.length) return transientFailure(pending.shift());
+      return jsonResponse(tokensFor(1102));
+    }
+    assert.equal(path, '/api/v1/user/profile');
+    profileCalls += 1;
+    return jsonResponse(profileFor(1102));
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindExpired({ core, bot }, '972', 1102);
+    for (const mode of modes) {
+      await bot.handleUpdate(messageUpdate('972', '/account'));
+      assert.equal(sends.at(-1).text, 'Cshell account service is temporarily unavailable. Try again later.', mode);
+      assert.equal((await core.getSessionForChat('972')).id, 1102, `${mode} must not unbind`);
+    }
+    assert.equal(refreshCalls, modes.length);
+    assert.equal(profileCalls, 0);
+    await bot.handleUpdate(messageUpdate('972', '/account'));
+    assert.match(sends.at(-1).text, /Email: 1102@example.test/);
+    const session = await core.getSessionForChat('972');
+    assert.equal(session.access_token, tokensFor(1102).access_token);
+    assert.equal(session.refresh_token, tokensFor(1102).refresh_token);
+    assert.equal(refreshCalls, modes.length + 1);
+    assert.equal(profileCalls, 1);
+    await bot.handleUpdate(messageUpdate('972', '/account'));
+    assert.match(sends.at(-1).text, /Email: 1102@example.test/);
+    assert.equal(refreshCalls, modes.length + 1, 'the persisted rotation must be reused');
+    assert.equal(profileCalls, 2);
+  }, { fetchImpl });
+});
+
+test('a rotated token pair survives a transient profile failure and the next /account succeeds', async () => {
+  let refreshCalls = 0;
+  let profileCalls = 0;
+  const fetchImpl = async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/v1/auth/refresh') {
+      refreshCalls += 1;
+      return jsonResponse(tokensFor(1103));
+    }
+    assert.equal(path, '/api/v1/user/profile');
+    profileCalls += 1;
+    if (profileCalls === 1) return new Response('temporarily unavailable', { status: 503 });
+    return jsonResponse(profileFor(1103));
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindExpired({ core, bot }, '974', 1103);
+    await bot.handleUpdate(messageUpdate('974', '/account'));
+    assert.equal(sends.at(-1).text, 'Cshell account service is temporarily unavailable. Try again later.');
+    assert.equal(refreshCalls, 1);
+    assert.equal(profileCalls, 1);
+    const rotated = await core.getSessionForChat('974');
+    assert.equal(rotated.id, 1103);
+    assert.equal(rotated.access_token, tokensFor(1103).access_token, 'rotated access token must be persisted before the profile call');
+    assert.equal(rotated.refresh_token, tokensFor(1103).refresh_token);
+    await bot.handleUpdate(messageUpdate('974', '/account'));
+    assert.match(sends.at(-1).text, /Email: 1103@example.test/);
+    assert.equal(refreshCalls, 1, 'the persisted rotated pair must avoid another refresh');
+    assert.equal(profileCalls, 2);
+  }, { fetchImpl });
+});
+
+test('explicit 401/403 auth rejection is terminal', async () => {
+  let refreshProfileCalls = 0;
+  const refreshRejected = async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/api/v1/auth/refresh') return jsonResponse(null, { status: 401, code: 'REFRESH_TOKEN_INVALID' });
+    refreshProfileCalls += 1;
+    return jsonResponse(profileFor(1104));
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindExpired({ core, bot }, '976', 1104);
+    await bot.handleUpdate(messageUpdate('976', '/account'));
+    assert.equal(sends.at(-1).text, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    assert.equal(await core.getSessionForChat('976'), null);
+    assert.equal(refreshProfileCalls, 0);
+  }, { fetchImpl: refreshRejected });
+
+  const profileRejected = async url => {
+    assert.equal(new URL(String(url)).pathname, '/api/v1/user/profile');
+    return jsonResponse(null, { status: 403, code: 'USER_NOT_ACTIVE' });
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '977', 1105);
+    await bot.handleUpdate(messageUpdate('977', '/account'));
+    assert.equal(sends.at(-1).text, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    assert.equal(await core.getSessionForChat('977'), null);
+  }, { fetchImpl: profileRejected });
+});
+
+test('verified identity mismatch remains fail-closed', async () => {
+  const fetchImpl = async url => {
+    assert.equal(new URL(String(url)).pathname, '/api/v1/user/profile');
+    return jsonResponse(profileFor(9999));
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '978', 1106);
+    await bot.handleUpdate(messageUpdate('978', '/account'));
+    assert.equal(sends.at(-1).text, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    assert.equal(await core.getSessionForChat('978'), null);
+    assert.equal(sends.at(-1).text.includes('9999@example.test'), false);
+  }, { fetchImpl });
+});
+
+test('Russian temporary account text preserves the binding', async () => {
+  const fetchImpl = async url => {
+    assert.equal(new URL(String(url)).pathname, '/api/v1/user/profile');
+    return new Response('temporarily unavailable', { status: 503 });
+  };
+  await withBot(async ({ bot, core, sends }) => {
+    await bindChat({ core, bot }, '980', 1107);
+    await bot.handleUpdate(messageUpdate('980', '/account', 'ru'));
+    assert.equal(sends.at(-1).text, 'Сервис аккаунта Cshell временно недоступен. Повторите попытку позже.');
+    assert.equal((await core.getSessionForChat('980')).id, 1107);
+  }, { fetchImpl });
 });
