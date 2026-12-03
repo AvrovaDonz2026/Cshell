@@ -136,7 +136,7 @@ describe('OrdersView status filters', () => {
       2000,
       ...Array.from({ length: 19 }, (_, index) => 1000 + index),
     ])
-    expect(wrapper.find('.summary-item__value').text()).toBe('42')
+    expect(wrapper.find('.summary-item__value').text()).toBe('20')
 
     const next = wrapper
       .findAll('button')
@@ -166,7 +166,7 @@ describe('OrdersView status filters', () => {
       2001,
       ...Array.from({ length: 19 }, (_, index) => 1019 + index),
     ])
-    expect(wrapper.find('.summary-item__value').text()).toBe('42')
+    expect(wrapper.find('.summary-item__value').text()).toBe('20')
   })
 
   it('queries both pending statuses and keeps all and single-status paths singular', async () => {
@@ -253,5 +253,58 @@ describe('OrdersView status filters', () => {
     completedResponse.resolve(pageResponse([order(502, 'COMPLETED', 299)], 1, 1, 20))
     await flushPromises()
     expect(renderedOrderIds(wrapper)).toEqual([401, 402])
+  })
+
+  it('keeps the pager usable through a no-match page search and finds a page-2-only result', async () => {
+    // 24 orders across two grouped pages; only the last row carries the marker.
+    stubOrderApi({
+      PAID: [
+        ...Array.from({ length: 12 }, (_, index) =>
+          order(1000 + index, 'PAID', 1000 - index),
+        ),
+      ],
+      COMPLETED: [
+        ...Array.from({ length: 11 }, (_, index) =>
+          order(3000 + index, 'COMPLETED', 987 - index),
+        ),
+        { ...order(3000 + 11, 'COMPLETED', 976), out_trade_no: 'page2only-trade' },
+      ],
+    })
+
+    const wrapper = mountOrders()
+    await flushPromises()
+    vi.mocked(fetch).mockClear()
+
+    await wrapper.get('select').setValue('paid')
+    await flushPromises()
+    const pageText = (page: number, pages: number) =>
+      en.orders.page.replace('{page}', String(page)).replace('{pages}', String(pages))
+    expect(wrapper.get('.workspace-page__actions .caption').text()).toBe(pageText(1, 2))
+    expect(wrapper.find('.summary-item__value').text()).toBe('20')
+
+    // Text search narrows the fetched page to nothing but keeps the pager active.
+    await wrapper.get('input[type="search"]').setValue('page2only')
+    expect(wrapper.find('.summary-item__value').text()).toBe('20')
+    expect(wrapper.text()).toContain(en.orders.emptyFiltered)
+
+    // The filter stays active while paging and finds the page-2-only trade no.
+    const next = wrapper
+      .findAll('button')
+      .find((button) => button.text() === en.common.next)!
+    await next.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.workspace-page__actions .caption').text()).toBe(pageText(2, 2))
+    expect(wrapper.find('.summary-item__value').text()).toBe('4')
+    expect(renderedOrderIds(wrapper)).toEqual([3000 + 11])
+
+    // Going back keeps the still-filled filter over page 1.
+    const prev = wrapper
+      .findAll('button')
+      .find((button) => button.text() === en.common.prev)!
+    await prev.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.workspace-page__actions .caption').text()).toBe(pageText(1, 2))
+    expect(wrapper.text()).toContain(en.orders.emptyFiltered)
+    expect(wrapper.find('.summary-item__value').text()).toBe('20')
   })
 })
