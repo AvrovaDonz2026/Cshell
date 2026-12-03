@@ -723,7 +723,19 @@ async function provision({
   // The DB password is supplied by the caller for a persisted local profile, so the
   // volume must survive restarts; an empty database is produced by `wipe-data`/`reset`.
   runEngine(engine, ['network', 'rm', '--force', names.network], { allowFailure: true, quiet: true });
-  runEngine(engine, ['network', 'create', ...(mailpit ? ['--internal'] : []), '--driver', 'bridge', names.network]);
+  const networkCreateArgs = ['network', 'create'];
+  if (mailpit) {
+    // Docker/Moby skips published ports on internal bridge networks. Disable
+    // outbound SNAT for its catcher bridge instead; this is not a general
+    // egress firewall. SMTP remains unpublished.
+    if (engine === 'docker') {
+      networkCreateArgs.push('--opt', 'com.docker.network.bridge.enable_ip_masquerade=false');
+    } else {
+      networkCreateArgs.push('--internal');
+    }
+  }
+  networkCreateArgs.push('--driver', 'bridge', names.network);
+  runEngine(engine, networkCreateArgs);
 
   runEngine(engine, [
     'run', '--detach',
