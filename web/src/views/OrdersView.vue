@@ -37,7 +37,6 @@ interface OrderStatusStream {
 const orders = ref<PaymentOrder[]>([])
 const page = ref(1)
 const pages = ref(1)
-const total = ref(0)
 const loading = ref(true)
 const error = ref('')
 const cancellingId = ref<number | null>(null)
@@ -95,7 +94,7 @@ const paidTotal = computed(() =>
 const summary = computed(() => [
   {
     label: t('orders.summaryCount'),
-    value: formatNumber(total.value, locale.value, 0),
+    value: formatNumber(orders.value.length, locale.value, 0),
   },
   {
     label: t('orders.summaryPending'),
@@ -381,7 +380,6 @@ async function load(nextPage = page.value): Promise<void> {
     orders.value = data.items || []
     page.value = data.page || nextPage
     pages.value = Math.max(1, data.pages || 1)
-    total.value = typeof data.total === 'number' ? data.total : orders.value.length
   } catch (err) {
     if (requestGen !== loadGen || controller.signal.aborted) return
     error.value = apiErrorMessage(t, err)
@@ -458,10 +456,10 @@ onBeforeUnmount(() => {
       <EmptyState v-if="loading">{{ t('common.loading') }}</EmptyState>
       <EmptyState v-else-if="error" tone="danger">{{ error }}</EmptyState>
       <EmptyState v-else-if="!orders.length">{{ t('orders.empty') }}</EmptyState>
-      <EmptyState v-else-if="!visibleOrders.length">{{ t('orders.emptyFiltered') }}</EmptyState>
 
       <template v-else>
-        <DataTable :label="t('pages.orders')">
+        <EmptyState v-if="!visibleOrders.length">{{ t('orders.emptyFiltered') }}</EmptyState>
+        <DataTable v-else :label="t('pages.orders')">
           <template #head>
             <tr>
               <th scope="col">{{ t('orders.id') }}</th>
