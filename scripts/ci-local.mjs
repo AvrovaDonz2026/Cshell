@@ -155,22 +155,26 @@ try {
   if (command === 'all' || command === 'backends') {
     for (const mode of modes) {
       if (!['baseline-source', 'latest-image'].includes(mode)) throw new Error(`unsupported backend mode ${mode}`);
-      const prefix = `cshell-local-${mode.replace(/[^a-z0-9-]/g, '-')}-`.slice(0, 30).replace(/-?$/, '-');
       const manifestPath = path.join(reportDir, `${mode}.manifest.json`);
       const env = {
         ...process.env, CONTAINER_ENGINE: engine, SUB2API_MODE: mode,
-        SUB2API_NAMES_PREFIX: prefix, SUB2API_MANIFEST: manifestPath,
+        SUB2API_MANIFEST: manifestPath,
         SUB2API_ADMIN_EMAIL: process.env.SUB2API_ADMIN_EMAIL || `ci-${randomBytes(4).toString('hex')}@example.invalid`,
         SUB2API_ADMIN_PASSWORD: process.env.SUB2API_ADMIN_PASSWORD || `Local-ci-${randomBytes(16).toString('hex')}-123`,
         SUB2API_TEST_EMAIL: process.env.SUB2API_TEST_EMAIL || `test-${randomBytes(4).toString('hex')}@example.invalid`,
         SUB2API_TEST_PASSWORD: process.env.SUB2API_TEST_PASSWORD || `Test-ci-${randomBytes(16).toString('hex')}-123`,
         CI_REGISTRATION_ENABLED: 'true', RUNNER_TEMP: reportDir,
       };
+      // This lane is ephemeral: ignore fixed-name overrides intended for a
+      // long-lived profile and let commandUp generate a unique resource suffix.
+      delete env.SUB2API_NAMES_PREFIX;
+      delete env.SUB2API_SUFFIX;
       const backend = { mode, manifestPath, startedAt: new Date().toISOString(), phases: [] };
       result.backends.push(backend);
       let manifest;
       try {
-        const up = await commandUp({ mode, manifest: manifestPath, 'names-prefix': prefix }, env);
+        const upEnv = { ...env, SUB2API_EMAIL_CATCHER: 'true' };
+        const up = await commandUp({ mode, manifest: manifestPath }, upEnv);
         manifest = up;
         await writeFile(manifestPath, `${JSON.stringify(up, null, 2)}\n`);
         backend.version = up.imageReference;
@@ -199,13 +203,14 @@ try {
           const negative = await fetch(`${base}/bot/v1/bindings/code`, { method: 'POST', headers: { authorization: `Bearer ${user.data.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify({ email: 'mismatch@example.invalid', password: env.SUB2API_TEST_PASSWORD }) });
           if (negative.status !== 403) throw new Error('mismatched relay email was not rejected');
           const integrationEnv = { ...env, CSHELL_BASE_URL: base };
+          delete integrationEnv.SUB2API_EMAIL_CATCHER;
           run(`${mode}-integration`, 'node', ['scripts/sub2api-integration.mjs'], { env: integrationEnv });
           const upstreamId = up.resolved?.digest || up.resolved?.commit || up.imageReference;
-          run(`${mode}-browser`, 'node', ['scripts/sub2api-browser.mjs'], { env: { ...integrationEnv, SUB2API_UPSTREAM_ID: upstreamId, SUB2API_BROWSER_ARTIFACTS: path.join(reportDir, `${mode}-browser`) } });
+          run(`${mode}-browser`, 'node', ['scripts/sub2api-browser.mjs'], { env: { ...integrationEnv, SUB2API_EMAIL_CATCHER: 'true', SUB2API_MANIFEST: manifestPath, SUB2API_UPSTREAM_ID: upstreamId, SUB2API_BROWSER_ARTIFACTS: path.join(reportDir, `${mode}-browser`) } });
           backend.phases.push('real-upstream-integration', 'real-upstream-browser');
         } finally { try { process.kill(pid, 'SIGTERM'); } catch {} }
       } finally {
-        if (manifest) await commandDown({ manifest: manifestPath, 'names-prefix': prefix }, env).catch(error => { backend.cleanupError = sanitize(error.message); });
+        if (manifest) await commandDown({ manifest: manifestPath }, env).catch(error => { backend.cleanupError = sanitize(error.message); });
         backend.finishedAt = new Date().toISOString();
       }
     }

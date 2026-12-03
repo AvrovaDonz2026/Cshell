@@ -1,33 +1,34 @@
-/* Warm paper/sand light + warm charcoal dark.
-   Scoped to authenticated user workspace and portal body class only. */
+@import './fonts.css';
+
+/* Archive paper by day, an obsidian desk by night. */
 
 .cshell-user-workspace,
 .cshell-public,
 body.cshell-user-portals {
-  --cshell-radius-window: 20px;
-  --cshell-radius-panel: 16px;
-  --cshell-radius-panel-lg: 20px;
-  --cshell-radius-control: 10px;
-  --cshell-radius-badge: 6px;
+  --cshell-radius-window: 0px;
+  --cshell-radius-panel: 0px;
+  --cshell-radius-panel-lg: 0px;
+  --cshell-radius-control: 0px;
+  --cshell-radius-badge: 0px;
 
-  --cshell-font-sans: "IBM Plex Sans", "Source Sans 3", "Segoe UI", sans-serif;
-  --cshell-font-mono: "IBM Plex Mono", "Source Code Pro", ui-monospace, monospace;
+  --cshell-font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --cshell-font-serif: 'Newsreader', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --cshell-font-mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
 
-  /* Shared type scale: semantic sizing, not one-size-fits-all. */
-  --cshell-type-page: 1.7rem;
-  --cshell-leading-page: 1.2;
-  --cshell-type-page-lg: 2.25rem;
-  --cshell-leading-page-lg: 1.15;
-  --cshell-type-section: 1.0625rem;
+  --cshell-type-page: 2.25rem;
+  --cshell-leading-page: 1.16;
+  --cshell-type-page-lg: 3rem;
+  --cshell-leading-page-lg: 1.12;
+  --cshell-type-section: 1.1875rem;
   --cshell-leading-section: 1.3;
-  --cshell-type-compact-title: 1.375rem;
-  --cshell-leading-compact-title: 1.25;
-  --cshell-type-body: 0.9375rem;
-  --cshell-leading-body: 1.5;
-  --cshell-type-small: 0.875rem;
+  --cshell-type-compact-title: 1.5rem;
+  --cshell-leading-compact-title: 1.22;
+  --cshell-type-body: 0.9rem;
+  --cshell-leading-body: 1.62;
+  --cshell-type-small: 0.84rem;
   --cshell-leading-small: 1.5;
-  --cshell-type-caption: 0.8125rem;
-  --cshell-leading-caption: 1.4;
+  --cshell-type-caption: 0.78rem;
+  --cshell-leading-caption: 1.45;
   --cshell-weight-regular: 400;
   --cshell-weight-medium: 500;
   --cshell-weight-semibold: 600;
@@ -40,41 +41,59 @@ body.cshell-user-portals {
   --cshell-space-5: 1.25rem;
   --cshell-space-6: 1.5rem;
   --cshell-space-8: 2rem;
-  --cshell-page-gap: 1.5rem;
-  --cshell-panel-padding: 1.25rem;
-  --cshell-panel-padding-lg: 1.75rem;
-  --cshell-panel-gap: 1rem;
+  --cshell-page-gap: 1.75rem;
+  --cshell-panel-padding: 1.5rem;
+  --cshell-panel-padding-lg: 2rem;
+  --cshell-panel-gap: 1.1rem;
   --cshell-panel-padding-mobile: 1rem;
   --cshell-control-height: 2.75rem;
-  --cshell-control-height-auth: 3.5rem;
-  --cshell-content-width: 72rem;
-  --cshell-auth-width: 24rem;
+  --cshell-control-height-auth: 3rem;
+  --cshell-content-width: 70rem;
+  --cshell-auth-width: 23.75rem;
   --cshell-result-width: 28rem;
   --cshell-mobile-gutter: 1rem;
 
-  --cshell-bg: #f4efe6;
-  --cshell-bg-elevated: #faf6ef;
-  --cshell-surface: #fff9f0;
-  --cshell-surface-muted: #ebe3d6;
-  --cshell-border: #d9cbb8;
-  --cshell-text: #2c241c;
-  --cshell-text-muted: #6b5c4d;
-  --cshell-accent: #a95e45;
-  --cshell-accent-hover: #8f4d38;
-  --cshell-accent-soft: rgba(169, 94, 69, 0.14);
-  --cshell-danger: #9b3b2f;
-  --cshell-focus: #a95e45;
-  --cshell-shadow: 0 12px 32px rgba(44, 36, 28, 0.08);
-  --cshell-sidebar: #efe6d8;
-  --cshell-overlay: rgba(44, 36, 28, 0.42);
+  color-scheme: light;
+  --cshell-bg: #edeae0;
+  --cshell-bg-elevated: #f8f6ef;
+  --cshell-surface: #f8f6ef;
+  --cshell-surface-muted: #eeeae0;
+  --cshell-border: #dad3c2;
+  --cshell-border-strong: #c4bba6;
+  --cshell-control-border: #918877;
+  --cshell-rule-strong: #15140f;
+  --cshell-text: #15140f;
+  --cshell-text-secondary: #3d3931;
+  --cshell-text-muted: #726c5e;
+  --cshell-accent: #c2663c;
+  --cshell-accent-hover: #a54a2a;
+  --cshell-accent-soft: rgb(194 102 60 / 11%);
+  --cshell-seal: #9c3a24;
+  --cshell-moss: #5f6b54;
+  --cshell-warning: #845326;
+  --cshell-danger: #9c3a24;
+  --cshell-focus: #a54a2a;
+  --cshell-shadow: 0 36px 72px -60px rgb(21 20 15 / 42%);
+  --cshell-sidebar: #e5e1d4;
+  --cshell-overlay: rgb(21 20 15 / 56%);
+  --cshell-grid-dot: rgb(21 20 15 / 7.5%);
 
-  --cshell-heat-0: #f1ede5;
-  --cshell-heat-1: #d9c6a8;
-  --cshell-heat-2: #bd9a6d;
-  --cshell-heat-3: #946a43;
-  --cshell-heat-3-ink: #fffaf2;
-  --cshell-heat-4: #5c3826;
-  --cshell-heat-4-ink: #fffaf2;
+  --cshell-heat-0: #eae5d8;
+  --cshell-heat-1: #dec8b6;
+  --cshell-heat-2: #d4a182;
+  --cshell-heat-3: #c2663c;
+  --cshell-heat-3-ink: #15140f;
+  --cshell-heat-4: #8e371e;
+  --cshell-heat-4-ink: #f8f6ef;
+}
+
+html[lang|='zh'] :is(.cshell-user-workspace, .cshell-public, body.cshell-user-portals) {
+  --cshell-font-sans: 'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', sans-serif;
+  --cshell-font-serif: 'Newsreader', 'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', SimSun, serif;
+}
+
+html[lang|='ru'] :is(.cshell-user-workspace, .cshell-public, body.cshell-user-portals) {
+  --cshell-font-serif: Georgia, 'PT Serif', 'Liberation Serif', 'Times New Roman', serif;
 }
 
 .cshell-user-workspace[data-theme='dark'],
@@ -83,27 +102,36 @@ html[data-theme='dark'] .cshell-user-workspace,
 html[data-theme='dark'] .cshell-public,
 body.cshell-user-portals[data-theme='dark'],
 html[data-theme='dark'] body.cshell-user-portals {
-  --cshell-bg: #1c1814;
-  --cshell-bg-elevated: #26201a;
-  --cshell-surface: #2e261f;
-  --cshell-surface-muted: #3a3128;
-  --cshell-border: #4a3f34;
-  --cshell-text: #f3e8da;
-  --cshell-text-muted: #c2b09a;
-  --cshell-accent: #dc987b;
-  --cshell-accent-hover: #e8ad94;
-  --cshell-accent-soft: rgba(220, 152, 123, 0.18);
-  --cshell-danger: #e08a7a;
-  --cshell-focus: #dc987b;
-  --cshell-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-  --cshell-sidebar: #221c17;
-  --cshell-overlay: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+  --cshell-bg: #090908;
+  --cshell-bg-elevated: #141311;
+  --cshell-surface: #141311;
+  --cshell-surface-muted: #1b1a17;
+  --cshell-border: #282621;
+  --cshell-border-strong: #3a3730;
+  --cshell-control-border: #6f685c;
+  --cshell-rule-strong: #4a463c;
+  --cshell-text: #f2ede3;
+  --cshell-text-secondary: #c5beb0;
+  --cshell-text-muted: #8b8578;
+  --cshell-accent: #d97757;
+  --cshell-accent-hover: #e58c6f;
+  --cshell-accent-soft: rgb(217 119 87 / 14%);
+  --cshell-seal: #d97757;
+  --cshell-moss: #8fa480;
+  --cshell-warning: #dca46a;
+  --cshell-danger: #e07a65;
+  --cshell-focus: #d97757;
+  --cshell-shadow: 0 36px 72px -60px rgb(0 0 0 / 72%);
+  --cshell-sidebar: #11100e;
+  --cshell-overlay: rgb(0 0 0 / 68%);
+  --cshell-grid-dot: rgb(242 237 227 / 6%);
 
-  --cshell-heat-0: #29251f;
-  --cshell-heat-1: #6b5139;
-  --cshell-heat-2: #896642;
-  --cshell-heat-3: #b18a60;
-  --cshell-heat-3-ink: #29251f;
-  --cshell-heat-4: #d0ad7d;
-  --cshell-heat-4-ink: #29251f;
+  --cshell-heat-0: #1f1e1a;
+  --cshell-heat-1: #442e23;
+  --cshell-heat-2: #754531;
+  --cshell-heat-3: #b45e3e;
+  --cshell-heat-3-ink: #fff;
+  --cshell-heat-4: #e08463;
+  --cshell-heat-4-ink: #141311;
 }

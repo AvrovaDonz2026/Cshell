@@ -1,5 +1,5 @@
 import type { ApiEnvelope, AuthPayload } from './types'
-import { ApiError } from './types'
+import { ApiError, NetworkError } from './types'
 
 const API_PREFIX = '/api/v1'
 
@@ -34,13 +34,28 @@ export function unwrapEnvelope<T>(body: unknown): T {
     throw new ApiError('Invalid API envelope', -1, 0)
   }
   if (envelope.code !== 0) {
-    throw new ApiError(envelope.message || 'Request failed', envelope.code, 0)
+    throw new ApiError(
+      envelope.message || 'Request failed',
+      envelope.code,
+      0,
+      typeof envelope.reason === 'string' ? envelope.reason : undefined,
+    )
   }
   return envelope.data as T
 }
 
+function isAbortError(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError'
+}
+
 async function parseJson(response: Response): Promise<unknown> {
-  const text = await response.text()
+  let text: string
+  try {
+    text = await response.text()
+  } catch (err) {
+    if (isAbortError(err)) throw err
+    throw new NetworkError()
+  }
   if (!text) return null
   try {
     return JSON.parse(text) as unknown
@@ -82,11 +97,19 @@ async function requestJson(
     if (token) requestHeaders.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(url, {
-    ...init,
-    headers: requestHeaders,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
+  // Serialize before the transport boundary so local stringify bugs are not reported as network failures.
+  const serializedBody = body === undefined ? undefined : JSON.stringify(body)
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers: requestHeaders,
+      body: serializedBody,
+    })
+  } catch (err) {
+    if (isAbortError(err)) throw err
+    throw new NetworkError()
+  }
 
   if (response.status === 401 && auth && !skipRefresh) {
     const nextToken = await tryRefresh()
@@ -100,15 +123,21 @@ async function requestJson(
   const payload = await parseJson(response)
 
   if (!response.ok) {
+    const record =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : undefined
     const message =
-      payload && typeof payload === 'object' && 'message' in payload
-        ? String((payload as { message: unknown }).message)
+      typeof record?.message === 'string' && record.message
+        ? record.message
         : response.statusText || 'Request failed'
+    const rawCode = record?.code
+    const numericCode = Number(rawCode)
     const code =
-      payload && typeof payload === 'object' && 'code' in payload
-        ? Number((payload as { code: unknown }).code)
-        : response.status
-    throw new ApiError(message, code, response.status)
+      rawCode !== undefined && Number.isFinite(numericCode) ? numericCode : response.status
+    const reason = typeof record?.reason === 'string' ? record.reason : undefined
+    const relayError = typeof record?.error === 'string' ? record.error : undefined
+    throw new ApiError(message, code, response.status, reason, relayError)
   }
 
   return payload

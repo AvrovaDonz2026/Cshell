@@ -5,6 +5,9 @@ import { useI18n } from 'vue-i18n'
 import { resolvePublicOrder, verifyPublicOrder } from '@/api/billing'
 import type { PublicOrderStatus } from '@/api/types'
 import { ApiError } from '@/api/types'
+import EmptyState from '@/components/EmptyState.vue'
+import PanelCard from '@/components/PanelCard.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import Button from '@/components/primitives/Button.vue'
 import {
   createGenerationGuard,
@@ -13,9 +16,11 @@ import {
   type NormalizedOrderStatus,
 } from '@/lib/payment'
 import { useAuthStore } from '@/stores/auth'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatDateTime, formatMoney } from '@/lib/format'
 import { useThemeStore } from '@/stores/theme'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const auth = useAuthStore()
 const theme = useThemeStore()
@@ -67,13 +72,18 @@ const statusLabel = computed(() => {
   }
 })
 
+const statusTones: Partial<Record<NormalizedOrderStatus, 'success' | 'warning' | 'danger'>> = {
+  paid: 'success',
+  pending: 'warning',
+  expired: 'warning',
+  failed: 'danger',
+}
+
 const isTerminal = computed(() => isTerminalStatus(normalizedStatus.value))
 
 const amountText = computed(() => {
   const value = status.value?.pay_amount ?? status.value?.amount
-  if (value == null) return ''
-  const currency = status.value?.currency
-  return currency ? `${value} ${currency}` : String(value)
+  return value == null ? '' : formatMoney(value, status.value?.currency, locale.value)
 })
 
 const canPoll = computed(
@@ -144,10 +154,7 @@ async function refresh(manual = false): Promise<void> {
   } catch (err) {
     if (!guard.isCurrent(generation) || disposed) return
     if (local.signal.aborted) return
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     if (guard.isCurrent(generation) && !disposed) {
       loading.value = false
@@ -217,29 +224,29 @@ const ordersLink = computed(() =>
 </script>
 
 <template>
-  <div class="cshell-user-workspace result-page" :data-theme="theme.mode">
-    <div class="card">
-      <h1>{{ t('paymentResult.title') }}</h1>
+  <div class="cshell-user-workspace workspace-page result-page" :data-theme="theme.mode">
+    <PanelCard as="article" class="result-card" aria-labelledby="payment-result-title">
+      <h1 id="payment-result-title">{{ t('paymentResult.title') }}</h1>
       <p class="meta">
         <span>{{ t('paymentResult.tradeNo') }}:</span>
         <span class="trade-no">{{ status?.out_trade_no || outTradeNo || '—' }}</span>
       </p>
       <p class="status" role="status">
-        {{ loading && !status ? t('common.loading') : statusLabel }}
+        <StatusBadge :tone="status ? statusTones[normalizedStatus] : 'neutral'">
+          {{ loading && !status ? t('common.loading') : statusLabel }}
+        </StatusBadge>
       </p>
       <p v-if="amountText" class="meta">
         {{ t('paymentResult.amount') }}: {{ amountText }}
       </p>
       <p v-if="status?.expires_at" class="meta">
-        {{ t('paymentResult.expires') }}: {{ status.expires_at }}
+        {{ t('paymentResult.expires') }}: {{ formatDateTime(status.expires_at, locale) }}
       </p>
-      <p v-if="error" class="error" role="alert">
-        {{ error }}
-      </p>
-      <p v-if="pollBudgetExhausted && !isTerminal" class="hint" role="status">
+      <EmptyState v-if="error" tone="danger">{{ error }}</EmptyState>
+      <p v-if="pollBudgetExhausted && !isTerminal" class="hint caption" role="status">
         {{ t('paymentResult.pollingStopped') }}
       </p>
-      <div class="actions">
+      <div class="workspace-page__actions">
         <Button variant="secondary" :disabled="loading" @click="refresh(true)">
           {{ t('paymentResult.refresh') }}
         </Button>
@@ -258,71 +265,47 @@ const ordersLink = computed(() =>
           {{ t('auth.toLogin') }}
         </RouterLink>
       </div>
-      <p v-if="canPoll" class="hint">
+      <p v-if="canPoll" class="hint caption">
         {{ t('paymentResult.pollingHint') }}
       </p>
-    </div>
+    </PanelCard>
   </div>
 </template>
 
 <style scoped>
 .result-page {
   min-height: 100vh;
-  display: grid;
   place-items: center;
-  padding: 1.5rem;
-  background: var(--cshell-bg);
-  color: var(--cshell-text);
+  padding: var(--cshell-space-5);
 }
 
-.card {
-  width: min(100%, 28rem);
-  display: grid;
-  gap: 0.75rem;
-  padding: 1.5rem;
-  border-radius: var(--cshell-radius-window);
-  background: var(--cshell-surface);
-  border: 1px solid var(--cshell-border);
-  box-shadow: var(--cshell-shadow);
+.result-card {
+  width: min(100%, var(--cshell-result-width));
+  overflow-wrap: anywhere;
 }
 
-.card h1 {
+.result-card h1 {
   margin: 0;
-  font-size: var(--cshell-type-section);
+  font-size: var(--cshell-type-compact-title);
+  line-height: var(--cshell-leading-compact-title);
 }
 
 .trade-no {
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.status {
-  margin: 0;
-  font-size: 1.2rem;
-  font-weight: 700;
+  margin-inline-start: var(--cshell-space-1);
+  font-family: var(--cshell-font-mono);
 }
 
 .meta,
+.status,
 .hint {
   margin: 0;
-  color: var(--cshell-text-muted);
-  font-size: var(--cshell-type-small);
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  align-items: center;
 }
 
 .link {
-  color: var(--cshell-accent);
-  text-decoration: none;
-}
-
-.error {
-  margin: 0;
-  color: var(--cshell-danger);
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--cshell-control-height);
+  color: var(--cshell-seal);
+  text-underline-offset: 0.18em;
 }
 </style>

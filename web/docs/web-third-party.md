@@ -22,6 +22,18 @@ The archive for `@vue/devtools-api@6.6.4` declares MIT but omits its LICENSE. It
 
 Build/test tooling (Vite, TypeScript, ESLint, Vitest, test-utils, jsdom, Playwright and their tooling dependencies) is not shipped in the runtime closure. It remains governed by its own published licenses when distributing tooling/source installations.
 
+## Self-hosted typefaces
+
+Cshell bundles the following unmodified WOFF2 subsets from pinned Fontsource archives. These are vendored assets, not additional npm runtime dependencies. Each redistributes the package's complete copyright and SIL Open Font License 1.1 notice in `web/dist/legal/fonts/`.
+
+| Typeface | Pinned source | Included files | Notice |
+| --- | --- | --- | --- |
+| IBM Plex Sans | [`@fontsource-variable/ibm-plex-sans@5.3.0`](https://www.npmjs.com/package/@fontsource-variable/ibm-plex-sans/v/5.3.0) | Latin and Cyrillic upright variable weight | [`ibm-plex-sans-OFL.txt`](../public/legal/fonts/ibm-plex-sans-OFL.txt) |
+| IBM Plex Mono | [`@fontsource/ibm-plex-mono@5.3.0`](https://www.npmjs.com/package/@fontsource/ibm-plex-mono/v/5.3.0) | Latin and Cyrillic upright 400 and 500 | [`ibm-plex-mono-OFL.txt`](../public/legal/fonts/ibm-plex-mono-OFL.txt) |
+| Newsreader | [`@fontsource-variable/newsreader@5.3.0`](https://www.npmjs.com/package/@fontsource-variable/newsreader/v/5.3.0) | Latin upright variable weight | [`newsreader-OFL.txt`](../public/legal/fonts/newsreader-OFL.txt) |
+
+Fonts load from the Cshell origin. Chinese text uses local script-appropriate sans and serif fallbacks; Russian headings use a local Cyrillic serif.
+
 ## Brand asset
 
 `public/2shell.jpeg` is Cshell branding. Donz confirmed original ownership or sufficient rights on 2026-11-23. This is owner confirmation only, not an independent legal clearance. See `docs/provenance.md` for historical material and configuration ancestry caveats.

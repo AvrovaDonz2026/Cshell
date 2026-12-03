@@ -381,6 +381,7 @@ jobs:
       SUB2API_TEST_EMAIL: cshell-ci-browser-${{ github.run_id }}-${{ matrix.backend }}@example.invalid
       SUB2API_TEST_PASSWORD: CshellCI-only-password-123
       CI_REGISTRATION_ENABLED: 'true'
+      SUB2API_EMAIL_CATCHER: 'true'
     steps:
       - name: Checkout Cshell
         uses: actions/checkout@v4

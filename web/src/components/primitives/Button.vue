@@ -34,20 +34,20 @@ withDefaults(
   align-items: center;
   justify-content: center;
   gap: 0.4rem;
-  height: var(--cshell-control-height, 44px);
-  padding: 0 var(--cshell-space-4, 1rem);
-  border-radius: var(--cshell-radius-control, 10px);
+  min-height: var(--cshell-control-height, 44px);
+  padding: 0.45rem var(--cshell-space-4, 1rem);
   border: 1px solid transparent;
+  border-radius: 0;
   cursor: pointer;
-  font-size: var(--cshell-type-body, 0.9375rem);
+  font-size: var(--cshell-type-small, 0.84rem);
   line-height: 1.25;
-  font-weight: 600;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  font-weight: var(--cshell-weight-medium, 500);
+  text-align: center;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
-
 .cshell-btn--auth {
-  height: var(--cshell-control-height-auth, 56px);
+  min-height: var(--cshell-control-height-auth, 48px);
 }
 
 .cshell-btn:disabled {
@@ -60,27 +60,46 @@ withDefaults(
 }
 
 .cshell-btn--primary {
-  background: var(--cshell-accent, #a95e45);
-  color: #fffaf5;
+  background-color: var(--cshell-text, #15140f);
+  border-color: var(--cshell-text, #15140f);
+  color: var(--cshell-surface, #f8f6ef);
 }
 
 .cshell-btn--primary:hover:not(:disabled) {
-  background: var(--cshell-accent-hover, #8f4d38);
+  background-color: var(--cshell-accent-hover, #a54a2a);
+  border-color: var(--cshell-accent-hover, #a54a2a);
 }
 
 .cshell-btn--secondary {
-  background: var(--cshell-surface, #fff9f0);
-  border-color: var(--cshell-border, #d9cbb8);
-  color: var(--cshell-text, #2c241c);
+  background-color: var(--cshell-surface, #f8f6ef);
+  border-color: var(--cshell-control-border, #918877);
+  color: var(--cshell-text, #15140f);
+}
+
+.cshell-btn--secondary:hover:not(:disabled) {
+  background-color: var(--cshell-surface-muted, #eeeae0);
+  border-color: var(--cshell-text, #15140f);
 }
 
 .cshell-btn--ghost {
   background: transparent;
-  color: var(--cshell-text, #2c241c);
+  color: var(--cshell-text-secondary, #3d3931);
+}
+
+.cshell-btn--ghost:hover:not(:disabled) {
+  color: var(--cshell-text, #15140f);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .cshell-btn--danger {
-  background: var(--cshell-danger, #9b3b2f);
-  color: #fff;
+  background-color: var(--cshell-danger, #9c3a24);
+  border-color: var(--cshell-danger, #9c3a24);
+  color: var(--cshell-surface, #f8f6ef);
+}
+
+.cshell-btn--danger:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 </style>

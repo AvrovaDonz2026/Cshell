@@ -6,6 +6,11 @@ import { fetchMyOrders, fetchSubscriptionSummary } from '@/api/billing'
 import { fetchKeys } from '@/api/keys'
 import { fetchDashboardStats, fetchUsageTrend } from '@/api/usage'
 import { buildHeatmapDays, buildYearMonthLabels, defaultRangeForScale, weekCountForDays, type HeatmapScale } from '@/utils/heatmap'
+import EmptyState from '@/components/EmptyState.vue'
+import FilterToolbar from '@/components/FilterToolbar.vue'
+import PanelCard from '@/components/PanelCard.vue'
+import Button from '@/components/primitives/Button.vue'
+import Input from '@/components/primitives/Input.vue'
 import UsageTrendChart from '@/components/user/UsageTrendChart.vue'
 import { buildTrendSeries } from '@/utils/trendChart'
 import {
@@ -15,9 +20,10 @@ import {
 } from '@/lib/viewPreference'
 import type { TrendPoint } from '@/api/types'
 import type { ApiKey, DashboardStats, SubscriptionSummary } from '@/api/types'
-import { ApiError } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
+import { apiErrorMessage } from '@/lib/apiError'
+import { formatMoney as formatLocalizedMoney, formatNumber as formatLocalizedNumber } from '@/lib/format'
 
 const { t, locale } = useI18n()
 const auth = useAuthStore()
@@ -62,17 +68,11 @@ const subscription = ref<SubscriptionSummary | null>(null)
 const subscriptionLoading = ref(false)
 
 function formatNumber(value: number | undefined): string {
-  if (value == null || Number.isNaN(value)) return '—'
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(
-    value,
-  )
+  return formatLocalizedNumber(value, locale.value)
 }
 
 function formatMoney(value: number | undefined): string {
-  if (value == null || Number.isNaN(value)) return '—'
-  const currency = settings.settings?.billing_currency
-  const text = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)
-  return currency ? `${text} ${currency}` : text
+  return formatLocalizedMoney(value, settings.settings?.billing_currency, locale.value)
 }
 
 const balanceText = computed(() => formatMoney(auth.user?.balance))
@@ -190,7 +190,7 @@ async function loadDashboardTrend(): Promise<void> {
     const result = await fetchUsageTrend({ start_date: dashboardStart.value, end_date: dashboardEnd.value, granularity: dashboardScale.value === 'hour' ? 'hour' : 'day', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', signal: controller.signal })
     if (generation === dashboardGeneration) dashboardPoints.value = result.trend || []
   } catch (err) {
-    if (generation === dashboardGeneration && !(err instanceof Error && err.name === 'AbortError')) dashboardError.value = err instanceof Error ? err.message : t('common.error')
+    if (generation === dashboardGeneration && !(err instanceof Error && err.name === 'AbortError')) dashboardError.value = apiErrorMessage(t, err)
   } finally {
     if (generation === dashboardGeneration) dashboardLoading.value = false
   }
@@ -209,10 +209,7 @@ async function loadStats(): Promise<void> {
   try {
     stats.value = await fetchDashboardStats()
   } catch (err) {
-    error.value =
-      err instanceof ApiError || err instanceof Error
-        ? err.message
-        : t('common.error')
+    error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
   }
@@ -258,96 +255,87 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="page">
-    <header class="page__head">
-      <div class="page__head-text">
+  <div class="workspace-page">
+    <header class="page__head workspace-page__head">
+      <div class="workspace-page__head-text">
         <h1>{{ t('pages.dashboard') }}</h1>
-        <p class="page__subtitle">
+        <p class="workspace-page__subtitle">
           {{ t('dashboard.subtitle') }}
         </p>
       </div>
-      <div class="page__welcome">
+      <div class="workspace-page__actions">
         <span v-if="displayName" class="page__welcome-text">
           {{ t('dashboard.welcome', { username: displayName }) }}
         </span>
-        <button type="button" class="page__refresh" @click="refreshAll">
+        <Button class="page__refresh" variant="secondary" @click="refreshAll">
           {{ t('dashboard.refresh') }}
-        </button>
+        </Button>
       </div>
     </header>
 
-    <p v-if="loading" role="status" class="state">
-      {{ t('common.loading') }}
-    </p>
-    <p v-else-if="error" class="error" role="alert">
-      {{ error }}
-    </p>
+    <EmptyState v-if="loading">{{ t('common.loading') }}</EmptyState>
+    <EmptyState v-else-if="error" tone="danger">{{ error }}</EmptyState>
 
     <div v-else-if="stats" class="layout">
       <div class="main-col">
-        <section class="usage-block" :aria-labelledby="'dash-today-title'">
-          <div class="usage-block__head">
-            <h2 id="dash-today-title" class="section-title">
-              {{ t('dashboard.todayTitle') }}
-            </h2>
-            <p class="section-caption">
-              {{ t('dashboard.todayCaption') }}
-            </p>
-          </div>
+        <PanelCard
+          title-id="dash-today-title"
+          :title="t('dashboard.todayTitle')"
+          :description="t('dashboard.todayCaption')"
+        >
           <dl class="metric-strip">
             <div v-for="item in todayMetrics" :key="item.label" class="metric">
-              <dd class="metric__value">{{ item.value }}</dd>
               <dt class="metric__caption">{{ item.label }}</dt>
+              <dd class="metric__value">{{ item.value }}</dd>
             </div>
           </dl>
-          <p v-if="!stats.today_requests && !stats.today_tokens && !stats.today_cost && !stats.today_actual_cost" class="empty-state" role="status">
+          <EmptyState v-if="!stats.today_requests && !stats.today_tokens && !stats.today_cost && !stats.today_actual_cost">
             {{ t('dashboard.emptyState') }}
-          </p>
-        </section>
+          </EmptyState>
+        </PanelCard>
 
-        <section class="usage-block dashboard-trend" aria-labelledby="dashboard-trend-title">
-          <div class="usage-block__head">
-            <h2 id="dashboard-trend-title" class="section-title">{{ t('usage.heatmapTitle') }}</h2>
-            <p class="section-caption">{{ t('usage.heatmapCaption') }}</p>
-          </div>
-          <div class="dashboard-filters">
-            <label><span>{{ t('usage.startDate') }}</span><input v-model="dashboardDraftStart" type="date"></label>
-            <label><span>{{ t('usage.endDate') }}</span><input v-model="dashboardDraftEnd" type="date"></label>
-            <button type="button" @click="applyDashboardRange">{{ t('common.apply') }}</button>
+        <PanelCard
+          class="dashboard-trend"
+          title-id="dashboard-trend-title"
+          :title="t('usage.heatmapTitle')"
+          :description="t('usage.heatmapCaption')"
+        >
+          <FilterToolbar class="dashboard-filters">
+            <label><span>{{ t('usage.startDate') }}</span><Input v-model="dashboardDraftStart" type="date" /></label>
+            <label><span>{{ t('usage.endDate') }}</span><Input v-model="dashboardDraftEnd" type="date" /></label>
+            <Button variant="secondary" @click="applyDashboardRange">{{ t('common.apply') }}</Button>
             <div class="segmented" role="group" :aria-label="t('usage.viewLabel')">
-              <button v-for="item in dashboardViewModes" :key="item.id" type="button" :aria-pressed="dashboardViewMode === item.id" @click="onDashboardViewMode(item.id)">{{ t(item.labelKey) }}</button>
+              <button v-for="item in dashboardViewModes" :key="item.id" type="button" class="segmented__btn" :aria-pressed="dashboardViewMode === item.id" @click="onDashboardViewMode(item.id)">{{ t(item.labelKey) }}</button>
             </div>
             <div class="segmented" role="group" :aria-label="t('usage.scaleLabel')">
-              <button v-for="item in ['month', 'year', 'multi-year'] as const" :key="item" type="button" :aria-pressed="dashboardScale === item" @click="setDashboardScale(item)">{{ t(`usage.scale${item === 'multi-year' ? 'MultiYear' : item[0].toUpperCase() + item.slice(1)}`) }}</button>
+              <button v-for="item in ['month', 'year', 'multi-year'] as const" :key="item" type="button" class="segmented__btn" :aria-pressed="dashboardScale === item" @click="setDashboardScale(item)">{{ t(`usage.scale${item === 'multi-year' ? 'MultiYear' : item[0].toUpperCase() + item.slice(1)}`) }}</button>
             </div>
+          </FilterToolbar>
+          <p class="dashboard-period caption" role="status">{{ dashboardStart }} — {{ dashboardEnd }} · {{ Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }}</p>
+          <EmptyState v-if="dashboardLoading">{{ t('common.loading') }}</EmptyState>
+          <EmptyState v-else-if="dashboardError" tone="danger">{{ dashboardError }}</EmptyState>
+          <div v-else class="dashboard-chart" tabindex="0" aria-labelledby="dashboard-trend-title" role="region">
+            <UsageTrendChart compact :scale="dashboardScale" :series="dashboardTrendSeries" :metric="dashboardMetric" :day-cells="dashboardCells" :week-count="dashboardWeeks" :month-labels="dashboardLabels" :weekday-labels="[t('usage.weekdays.sun'), t('usage.weekdays.mon'), t('usage.weekdays.tue'), t('usage.weekdays.wed'), t('usage.weekdays.thu'), t('usage.weekdays.fri'), t('usage.weekdays.sat')]" :max-value="dashboardMax" :view-mode="dashboardViewMode" :translate="t" />
           </div>
-          <p class="section-caption" role="status">{{ dashboardStart }} — {{ dashboardEnd }} · {{ Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' }}</p>
-          <p v-if="dashboardLoading" role="status" class="state">{{ t('common.loading') }}</p>
-          <p v-else-if="dashboardError" role="alert" class="error">{{ dashboardError }}</p>
-          <UsageTrendChart v-else compact :scale="dashboardScale" :series="dashboardTrendSeries" :metric="dashboardMetric" :day-cells="dashboardCells" :week-count="dashboardWeeks" :month-labels="dashboardLabels" :weekday-labels="[t('usage.weekdays.sun'), t('usage.weekdays.mon'), t('usage.weekdays.tue'), t('usage.weekdays.wed'), t('usage.weekdays.thu'), t('usage.weekdays.fri'), t('usage.weekdays.sat')]" :max-value="dashboardMax" :view-mode="dashboardViewMode" :translate="t" />
-        </section>
+        </PanelCard>
 
-        <section class="totals" :aria-labelledby="'dash-totals-title'">
-          <div class="totals__head">
-            <h2 id="dash-totals-title" class="section-title">
-              {{ t('dashboard.totalsTitle') }}
-            </h2>
-            <p class="section-caption">
-              {{ t('dashboard.totalsCaption') }}
-            </p>
-          </div>
+        <PanelCard
+          class="totals"
+          title-id="dash-totals-title"
+          :title="t('dashboard.totalsTitle')"
+          :description="t('dashboard.totalsCaption')"
+        >
           <div class="totals__grid">
             <article v-for="item in totals" :key="item.label" class="total-card">
               <p class="total-card__value">{{ item.value }}</p>
               <p class="total-card__caption">{{ item.label }}</p>
             </article>
           </div>
-        </section>
+        </PanelCard>
       </div>
 
       <aside class="rail" :aria-label="t('dashboard.railLabel')">
-        <article class="rail-card">
-          <h2 class="rail-card__title">{{ t('dashboard.balanceTitle') }}</h2>
+        <PanelCard as="article" class="rail-card" :title="t('dashboard.balanceTitle')">
           <p class="rail-card__value rail-card__value--big">{{ balanceText }}</p>
           <p class="rail-card__caption">{{ t('dashboard.balanceCaption') }}</p>
           <div class="rail-card__links">
@@ -362,10 +350,9 @@ onMounted(() => {
               {{ t('dashboard.balanceRecharge') }}
             </RouterLink>
           </div>
-        </article>
+        </PanelCard>
 
-        <article v-if="settings.subscriptionEnabled" class="rail-card">
-          <h2 class="rail-card__title">{{ t('dashboard.planTitle') }}</h2>
+        <PanelCard v-if="settings.subscriptionEnabled" as="article" class="rail-card" :title="t('dashboard.planTitle')">
           <p class="rail-card__value">
             {{
               subscriptionLoading
@@ -381,13 +368,15 @@ onMounted(() => {
               {{ t('dashboard.linkSubscriptions') }}
             </RouterLink>
           </div>
-        </article>
+        </PanelCard>
 
-        <article class="rail-card" :aria-labelledby="'dash-pending-title'">
-          <h2 id="dash-pending-title" class="rail-card__title">
-            {{ t('dashboard.pendingTitle') }}
-          </h2>
-          <p class="rail-card__caption">{{ t('dashboard.pendingCaption') }}</p>
+        <PanelCard
+          as="article"
+          class="rail-card"
+          title-id="dash-pending-title"
+          :title="t('dashboard.pendingTitle')"
+          :description="t('dashboard.pendingCaption')"
+        >
           <ul class="pending-list">
             <li class="pending-list__row">
               <span class="pending-list__label">
@@ -413,10 +402,9 @@ onMounted(() => {
           >
             {{ t('dashboard.pendingEmpty') }}
           </p>
-        </article>
+        </PanelCard>
 
-        <article class="rail-card">
-          <h2 class="rail-card__title">{{ t('dashboard.helpTitle') }}</h2>
+        <PanelCard as="article" class="rail-card" :title="t('dashboard.helpTitle')">
           <div class="rail-card__links">
             <RouterLink class="rail-card__link" :to="{ name: 'profile' }">
               {{ t('dashboard.helpProfile') }}
@@ -425,116 +413,89 @@ onMounted(() => {
               {{ t('dashboard.helpOverview') }}
             </RouterLink>
           </div>
-        </article>
+        </PanelCard>
       </aside>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page {
-  display: grid;
-  gap: var(--cshell-space-6);
-  min-width: 0;
-}
-
-.page__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.page__head-text {
-  display: grid;
-  gap: 0.3rem;
-}
-
-.page h1 {
-  margin: 0;
+.page__head h1 {
   font-size: var(--cshell-type-page-lg);
   line-height: var(--cshell-leading-page-lg);
-  letter-spacing: -0.01em;
-}
-
-.page__welcome {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
 }
 
 .page__welcome-text {
-  font-size: var(--cshell-type-body);
   color: var(--cshell-text-muted);
-}
-
-.page__refresh {
-  min-height: 2.25rem;
-  padding: 0.3rem 0.9rem;
-  border-radius: var(--cshell-radius-control);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  color: var(--cshell-text);
-  font-size: 0.9rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.page__refresh:hover {
-  border-color: var(--cshell-accent);
-}
-
-.page__subtitle {
-  margin: 0;
-  color: var(--cshell-text-muted);
-  font-size: var(--cshell-type-body);
+  overflow-wrap: anywhere;
 }
 
 .layout {
   display: grid;
-  gap: var(--cshell-space-6);
+  gap: var(--cshell-page-gap);
   align-items: start;
   min-width: 0;
 }
 
 .main-col {
   display: grid;
-  gap: var(--cshell-space-6);
+  gap: var(--cshell-page-gap);
   min-width: 0;
 }
 
-.section-title {
-  margin: 0;
-  font-size: 1.05rem;
-}
-
-.section-caption {
-  margin: 0.15rem 0 0;
-  font-size: 0.84rem;
+.dashboard-filters label {
+  display: grid;
+  gap: var(--cshell-space-1);
+  font-size: var(--cshell-type-caption);
   color: var(--cshell-text-muted);
 }
 
-.usage-block {
-  display: grid;
-  gap: 1.1rem;
-  padding: var(--cshell-panel-padding-lg);
-  border-radius: var(--cshell-radius-panel-lg);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  min-width: 0;
+.segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 1px;
+  border: 1px solid var(--cshell-control-border);
+  background-color: var(--cshell-control-border);
 }
 
-.dashboard-filters { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; }
-.dashboard-filters label { display:grid; gap:.2rem; font-size:.75rem; color:var(--cshell-text-muted); }
-.dashboard-filters button { min-height:2rem; }
-.segmented { display:inline-flex; flex-wrap:wrap; gap:.2rem; width:fit-content; max-width:100%; padding:.2rem; border-radius:var(--cshell-radius-control); border:1px solid var(--cshell-border); background:var(--cshell-bg-elevated); }
-.segmented__btn { min-height:2rem; padding:.25rem .65rem; border:0; border-radius:calc(var(--cshell-radius-control) - 3px); background:transparent; color:var(--cshell-text-muted); font-size:.82rem; cursor:pointer; }
-.segmented__btn[aria-pressed='true'] { background:var(--cshell-surface); color:var(--cshell-text); font-weight:600; box-shadow:0 1px 2px rgba(44, 36, 28, 0.1); }
-.usage-block__head {
-  display: grid;
-  gap: 0.1rem;
+.segmented__btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--cshell-control-height);
+  padding: 0.35rem 0.65rem;
+  border: 0;
+  background-color: var(--cshell-surface);
+  color: var(--cshell-text-secondary);
+  font-size: var(--cshell-type-small);
+  line-height: 1.3;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.segmented__btn:hover {
+  background-color: var(--cshell-surface-muted);
+}
+
+.segmented__btn[aria-pressed='true'] {
+  background-color: var(--cshell-text);
+  color: var(--cshell-surface);
+}
+
+.segmented__btn:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+.dashboard-period {
+  margin: 0;
+  font-family: var(--cshell-font-mono);
+  overflow-wrap: anywhere;
+}
+
+.dashboard-chart {
+  min-width: 0;
+  overflow-x: auto;
+  padding: var(--cshell-space-1);
 }
 
 .metric-strip {
@@ -542,8 +503,8 @@ onMounted(() => {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 1rem;
   margin: 0;
-  padding-top: 1.1rem;
-  border-top: 1px solid var(--cshell-border);
+  padding-block-start: var(--cshell-space-4);
+  border-block-start: 1px solid var(--cshell-border);
 }
 
 .metric {
@@ -554,103 +515,66 @@ onMounted(() => {
 
 .metric__value {
   margin: 0;
-  font-size: clamp(1.3rem, 2.4vw, 1.75rem);
-  font-weight: 700;
+  font-family: var(--cshell-font-mono);
+  font-size: 1.35rem;
+  font-weight: var(--cshell-weight-medium);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .metric__caption {
-  font-size: 0.8rem;
+  font-size: var(--cshell-type-caption);
   color: var(--cshell-text-muted);
-}
-
-.totals {
-  display: grid;
-  gap: 0.85rem;
-  padding: var(--cshell-panel-padding-lg);
-  border-radius: var(--cshell-radius-panel-lg);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  min-width: 0;
-}
-
-.totals__head {
-  display: grid;
-  gap: 0.1rem;
 }
 
 .totals__grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.85rem;
+  column-gap: var(--cshell-space-4);
 }
 
 .total-card {
-  padding: 1rem 1.1rem;
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
+  padding-block: var(--cshell-space-3);
+  border-block-start: 1px solid var(--cshell-border);
   min-width: 0;
 }
 
 .total-card__value {
   margin: 0;
+  font-family: var(--cshell-font-mono);
   font-size: 1.25rem;
-  font-weight: 700;
+  font-weight: var(--cshell-weight-medium);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .total-card__caption {
-  margin: 0.2rem 0 0;
-  font-size: 0.8rem;
+  margin: var(--cshell-space-1) 0 0;
+  font-size: var(--cshell-type-caption);
   color: var(--cshell-text-muted);
-}
-
-.empty-state {
-  margin: 0;
-  padding: 1.25rem 0;
-  text-align: center;
-  color: var(--cshell-text-muted);
-  font-size: var(--cshell-type-small);
 }
 
 .rail {
   display: grid;
-  gap: 1rem;
+  gap: var(--cshell-space-4);
   min-width: 0;
 }
 
 .rail-card {
-  display: grid;
-  gap: 0.35rem;
-  padding: var(--cshell-panel-padding);
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-bg-elevated);
-  min-width: 0;
-}
-
-.rail-card__title {
-  margin: 0;
-  font-size: var(--cshell-type-caption);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--cshell-text-muted);
+  --cshell-panel-gap: var(--cshell-space-2);
 }
 
 .rail-card__value {
   margin: 0;
+  font-family: var(--cshell-font-mono);
   font-size: 1.5rem;
-  font-weight: 700;
+  font-weight: var(--cshell-weight-medium);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 .rail-card__value--big {
-  font-size: clamp(1.75rem, 3vw, 2.25rem);
+  font-size: 1.75rem;
 }
 
 .rail-card__caption {
@@ -670,14 +594,15 @@ onMounted(() => {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: var(--cshell-space-3);
 }
 
 .pending-list__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: baseline;
   padding: 0.55rem 0;
   border-bottom: 1px solid var(--cshell-border);
   min-width: 0;
@@ -695,12 +620,14 @@ onMounted(() => {
 }
 
 .pending-list__value {
+  justify-self: end;
+  font-family: var(--cshell-font-mono);
   font-size: 1.05rem;
-  font-weight: 700;
+  font-weight: var(--cshell-weight-medium);
   font-variant-numeric: tabular-nums;
-  color: var(--cshell-accent);
+  color: var(--cshell-seal);
   text-decoration: none;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .pending-list__value:hover {
@@ -716,9 +643,9 @@ onMounted(() => {
 .rail-card__link {
   display: inline-flex;
   align-items: center;
-  min-height: 2.25rem;
-  font-size: 0.86rem;
-  color: var(--cshell-accent);
+  min-height: var(--cshell-control-height);
+  font-size: var(--cshell-type-small);
+  color: var(--cshell-seal);
   text-decoration: none;
 }
 
@@ -726,24 +653,10 @@ onMounted(() => {
   text-decoration: underline;
 }
 
-.state {
-  margin: 0;
-  color: var(--cshell-text-muted);
-}
-
-.error {
-  margin: 0;
-  color: var(--cshell-danger);
-}
-
 @media (max-width: 640px) {
   .metric-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     row-gap: 1.25rem;
-  }
-
-  .page__welcome {
-    width: 100%;
   }
 }
 
@@ -759,13 +672,10 @@ onMounted(() => {
 }
 
 @media (max-width: 1023px) {
-  .rail-card__link,
   .pending-list__value {
-    min-height: 44px;
-  }
-
-  .segmented__btn {
-    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--cshell-control-height);
   }
 }
 </style>

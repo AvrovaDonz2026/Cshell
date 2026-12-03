@@ -1,14 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { ApiError, NetworkError } from '@/api/types'
 import AuthSplit from '@/components/AuthSplit.vue'
 import Button from '@/components/primitives/Button.vue'
 import CaptchaField from '@/components/primitives/CaptchaField.vue'
+import Dialog from '@/components/primitives/Dialog.vue'
 import Input from '@/components/primitives/Input.vue'
 import { redirectAdminToUpstream } from '@/lib/adminRedirect'
 import { useAuthStore } from '@/stores/auth'
 import { useSettingsStore } from '@/stores/settings'
+
+type SignupStep = 'sendCode' | 'register'
+type SignupFailureReason =
+  | 'emailExists'
+  | 'invitationInvalid'
+  | 'rateLimited'
+  | 'verifyRateLimited'
+  | 'serviceUnavailable'
+  | 'checkEmail'
+  | 'checkDetails'
+  | 'checkVerificationCode'
+  | 'networkError'
+  | 'tryAgain'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -24,6 +39,8 @@ const captchaToken = ref('')
 const captchaError = ref('')
 const invitationCode = ref('')
 const error = ref('')
+const registerForm = ref<HTMLFormElement | null>(null)
+const signupFailure = ref<{ step: SignupStep; reason: SignupFailureReason } | null>(null)
 const pending = ref(false)
 const sendingCode = ref(false)
 const codeSent = ref(false)
@@ -64,6 +81,41 @@ function onCaptchaToken(token: string): void {
   if (token) captchaError.value = ''
 }
 
+function showSignupFailure(step: SignupStep, cause: unknown): void {
+  const status = cause instanceof ApiError ? cause.status : 0
+  let reason: SignupFailureReason = 'tryAgain'
+  if (status === 409) reason = 'emailExists'
+  else if (status === 429) {
+    reason = step === 'register' && settings.emailVerifyRequired ? 'verifyRateLimited' : 'rateLimited'
+  } else if (status >= 500) reason = 'serviceUnavailable'
+  else if (status === 400 || status === 422) {
+    if (step === 'register' && cause instanceof ApiError && cause.reason === 'INVITATION_CODE_INVALID') {
+      reason = 'invitationInvalid'
+    } else if (step === 'sendCode') reason = 'checkEmail'
+    else reason = settings.emailVerifyRequired ? 'checkVerificationCode' : 'checkDetails'
+  } else if (cause instanceof NetworkError) reason = 'networkError'
+  signupFailure.value = { step, reason }
+}
+
+async function closeSignupFailure(): Promise<void> {
+  const reason = signupFailure.value?.reason
+  signupFailure.value = null
+  await nextTick()
+  const form = registerForm.value
+  if (!form || signupFailure.value) return
+
+  if (reason === 'checkVerificationCode' || reason === 'verifyRateLimited') {
+    const code = form.querySelector<HTMLInputElement>('input[autocomplete="one-time-code"]')
+    if (code) {
+      code.focus()
+      return
+    }
+  }
+  if (reason === 'emailExists' || reason === 'checkEmail' || !form.contains(document.activeElement)) {
+    form.querySelector<HTMLInputElement>('input[type="email"]')?.focus()
+  }
+}
+
 async function sendCode(): Promise<void> {
   error.value = ''
   if (!email.value) {
@@ -79,7 +131,7 @@ async function sendCode(): Promise<void> {
     countdownTimer = setInterval(() => { countdown.value = Math.max(0, countdown.value - 1); if (!countdown.value) clearInterval(countdownTimer) }, 1000)
     codeSent.value = true
   } catch (err) {
-    error.value = err instanceof Error ? err.message : t('auth.sendCodeFailed')
+    showSignupFailure('sendCode', err)
   } finally {
     sendingCode.value = false
     captchaToken.value = ''
@@ -88,6 +140,7 @@ async function sendCode(): Promise<void> {
 }
 
 async function onSubmit(): Promise<void> {
+  if (pending.value) return
   error.value = ''
   if (!settings.settingsReady) {
     error.value = t('auth.settingsUnavailable')
@@ -124,7 +177,7 @@ async function onSubmit(): Promise<void> {
     }
     await router.replace({ name: 'dashboard' })
   } catch (err) {
-    error.value = err instanceof Error ? err.message : 'Registration failed'
+    showSignupFailure('register', err)
   } finally {
     pending.value = false
     captchaToken.value = ''
@@ -136,8 +189,8 @@ async function onSubmit(): Promise<void> {
 <template>
   <AuthSplit>
     <div class="auth-card">
-      <h1 class="auth-card__title">{{ t('auth.registerTitle') }}</h1>
-      <p class="auth-card__caption">{{ t('auth.registerCaption') }}</p>
+      <h1 class="auth-title">{{ t('auth.registerTitle') }}</h1>
+      <p class="auth-caption">{{ t('auth.registerCaption') }}</p>
 
       <template v-if="settings.settingsFailed">
         <p class="disabled-msg" role="alert">
@@ -172,17 +225,18 @@ async function onSubmit(): Promise<void> {
 
       <form
         v-else
+        ref="registerForm"
         class="auth-form"
         @submit.prevent="onSubmit"
       >
         <label>
           <span>{{ t('auth.email') }}</span>
-          <Input v-model="email" class="auth-control" type="email" autocomplete="username" required />
+          <Input v-model="email" type="email" autocomplete="username" required />
         </label>
         <label>
           <span>{{ t('auth.password') }}</span>
           <div class="password-field">
-            <Input v-model="password" class="auth-control" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" required />
+            <Input v-model="password" :type="passwordVisible ? 'text' : 'password'" autocomplete="new-password" required />
             <button type="button" class="password-toggle" :aria-label="t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword')" :aria-pressed="passwordVisible" @click="passwordVisible = !passwordVisible">{{ t(passwordVisible ? 'auth.hidePassword' : 'auth.showPassword') }}</button>
           </div>
         </label>
@@ -190,7 +244,6 @@ async function onSubmit(): Promise<void> {
           <span>{{ t('auth.confirmPassword') }}</span>
           <Input
             v-model="confirmPassword"
-            class="auth-control"
             type="password"
             autocomplete="new-password"
             required
@@ -203,7 +256,6 @@ async function onSubmit(): Promise<void> {
             <div class="row">
               <Input
                 v-model="verifyCode"
-                class="auth-control"
                 autocomplete="one-time-code"
                 required
               />
@@ -245,13 +297,13 @@ async function onSubmit(): Promise<void> {
 
         <label>
           <span>{{ t('auth.invitationCode') }}</span>
-          <Input v-model="invitationCode" class="auth-control" autocomplete="off" />
+          <Input v-model="invitationCode" autocomplete="off" />
         </label>
 
         <p v-if="error" class="error" role="alert">
           {{ error }}
         </p>
-        <Button class="auth-control" type="submit" block :disabled="!canSubmit">
+        <Button type="submit" block :disabled="!canSubmit">
           {{ pending ? t('auth.registering') : t('auth.submitRegister') }}
         </Button>
       </form>
@@ -261,40 +313,46 @@ async function onSubmit(): Promise<void> {
       </RouterLink>
     </div>
   </AuthSplit>
+
+  <Dialog
+    v-if="signupFailure"
+    open
+    labelled-by="signup-failure-title"
+    @close="closeSignupFailure"
+  >
+    <template #header>
+      <h2 id="signup-failure-title" class="signup-failure-title">
+        {{ t(signupFailure.reason === 'emailExists'
+          ? 'auth.signupFailure.emailExistsTitle'
+          : `auth.signupFailure.${signupFailure.step}Title`) }}
+      </h2>
+    </template>
+    <p id="signup-failure-message" class="signup-failure-message">
+      {{ t(`auth.signupFailure.${signupFailure.reason}`) }}
+    </p>
+    <template #footer>
+      <Button
+        class="signup-failure-action"
+        variant="secondary"
+        size="auth"
+        aria-describedby="signup-failure-message"
+        @click="closeSignupFailure"
+      >
+        {{ t('auth.signupFailure.backToEdit') }}
+      </Button>
+      <Button
+        v-if="signupFailure.reason === 'emailExists'"
+        class="signup-failure-action"
+        size="auth"
+        @click="router.push({ name: 'login' })"
+      >
+        {{ t('auth.signupFailure.goToSignIn') }}
+      </Button>
+    </template>
+  </Dialog>
 </template>
 
 <style scoped>
-.auth-card {
-  display: grid;
-  gap: var(--cshell-space-4);
-}
-
-.auth-card__title {
-  margin: 0;
-  font-size: var(--cshell-type-compact-title);
-  letter-spacing: -0.01em;
-}
-
-.auth-card__caption {
-  margin: -0.45rem 0 0.1rem;
-  font-size: var(--cshell-type-caption);
-  color: var(--cshell-text-muted);
-}
-
-.password-field { position: relative; }
-.password-field :deep(input) { padding-right: 5.5rem; }
-.password-toggle { position: absolute; inset-block: 0; right: 0.25rem; min-width: 44px; padding-inline: 0.5rem; border: 0; background: transparent; color: var(--cshell-accent); cursor: pointer; }
-.auth-form {
-  display: grid;
-  gap: var(--cshell-space-4);
-}
-
-.auth-card label {
-  display: grid;
-  gap: var(--cshell-space-2);
-  font-size: var(--cshell-type-body);
-}
-
 .row {
   display: flex;
   flex-wrap: wrap;
@@ -328,13 +386,38 @@ async function onSubmit(): Promise<void> {
   color: var(--cshell-danger);
 }
 
-.auth-link {
-  text-align: center;
-  color: var(--cshell-accent);
-  text-decoration: none;
-  min-height: 2.75rem;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+:global(.cshell-dialog:has(.signup-failure-title)) {
+  display: block;
+  width: min(100%, 38rem);
+  overflow: auto;
+  border-block-start: 0.45rem solid var(--cshell-danger);
+}
+
+.signup-failure-title {
+  margin: 0;
+  color: var(--cshell-danger);
+  font-family: var(--cshell-font-serif);
+  font-size: var(--cshell-type-page);
+  font-weight: var(--cshell-weight-regular);
+  line-height: var(--cshell-leading-page);
+  overflow-wrap: anywhere;
+}
+
+.signup-failure-message {
+  margin: 0;
+  font-size: 1rem;
+  line-height: var(--cshell-leading-body);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 24rem) {
+  .signup-failure-title {
+    font-size: var(--cshell-type-compact-title);
+    line-height: var(--cshell-leading-compact-title);
+  }
+
+  .signup-failure-action {
+    width: 100%;
+  }
 }
 </style>

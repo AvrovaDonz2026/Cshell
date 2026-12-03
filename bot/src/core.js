@@ -178,14 +178,17 @@ export function createCore({ redis, encryptionKey, codeTtl = 600, sessionTtl = S
     return Number(await redis.eval(UPDATE_SESSION, 1, key, original, encrypted, String(current.expires_at))) === 1;
   }
 
-  async function unbindChat(chatId, expectedUserId, expectedRefreshToken) {
+  async function unbindChat(chatId, expectedUserId, expectedRefreshToken, expectedExpiresAt) {
     const chat = String(chatId);
     if (!isTelegramChatId(chat)) return false;
     let expectedEncrypted = '';
-    if (expectedRefreshToken !== undefined) {
+    if (expectedRefreshToken !== undefined || expectedExpiresAt !== undefined) {
       if (expectedUserId == null) return false;
       expectedEncrypted = await redis.get(sessionKey(String(expectedUserId)));
-      if (!expectedEncrypted || decrypt(expectedEncrypted).refresh_token !== expectedRefreshToken) return false;
+      if (!expectedEncrypted) return false;
+      const current = decrypt(expectedEncrypted);
+      if (expectedRefreshToken !== undefined && current.refresh_token !== expectedRefreshToken) return false;
+      if (expectedExpiresAt !== undefined && current.expires_at !== expectedExpiresAt) return false;
     }
     return Number(await redis.eval(
       UNBIND_CHAT, 1, chatUserKey(chat), expectedUserId == null ? '' : String(expectedUserId),

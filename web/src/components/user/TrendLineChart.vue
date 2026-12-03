@@ -2,17 +2,22 @@
 import { computed } from 'vue'
 import type { HeatmapMetric } from '@/utils/heatmap'
 import type { TrendSeries } from '@/utils/trendChart'
+import { formatNumber } from '@/lib/format'
 
 const props = withDefaults(
   defineProps<{
     series: TrendSeries
     metric: HeatmapMetric
+    metricLabel?: string
+    locale?: string
     translate: (key: string, params?: Record<string, unknown>) => string
     /** Dashboard trend panel passes compact for a shorter chart. */
     compact?: boolean
   }>(),
-  { compact: false },
+  { compact: false, metricLabel: '', locale: 'en' },
 )
+
+const displayMetric = computed(() => props.metricLabel || props.metric)
 
 /** Full-size ~180px tall; compact (dashboard) ~140px. */
 const heightPx = computed(() => (props.compact ? 140 : 180))
@@ -92,15 +97,13 @@ const ariaLabel = computed(() => {
   return props.translate('usage.lineChartSummary', {
     start,
     end,
-    metric: props.metric,
-    total: props.series.total.toLocaleString(),
+    metric: displayMetric.value,
+    total: formatNumber(props.series.total, props.locale, 4),
   })
 })
 
-function formatNumber(value: number): string {
-  return new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 }).format(
-    value,
-  )
+function formatValue(value: number): string {
+  return formatNumber(value, props.locale, 4)
 }
 
 function hourLabel(raw: string): string {
@@ -176,7 +179,7 @@ const gridlines = computed(() => {
     </svg>
     <div class="trend-chart__captions" aria-hidden="true">
       <span>{{ startCaption }}</span>
-      <span class="trend-chart__max">{{ formatNumber(series.max) }} {{ metric }}</span>
+      <span class="trend-chart__max">{{ formatValue(series.max) }} {{ displayMetric }}</span>
       <span>{{ endCaption }}</span>
     </div>
   </div>
@@ -203,7 +206,7 @@ const gridlines = computed(() => {
 }
 
 .trend-chart__gridline {
-  stroke: var(--cshell-border);
+  stroke: var(--cshell-border-strong);
   stroke-width: 1;
 }
 
@@ -230,6 +233,8 @@ const gridlines = computed(() => {
   justify-content: space-between;
   gap: 0.5rem;
   font-size: var(--cshell-type-caption);
+  font-family: var(--cshell-font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--cshell-text-muted);
 }
 

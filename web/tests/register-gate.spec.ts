@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -18,6 +18,14 @@ function okEnvelope(data: unknown) {
     ok: true,
     status: 200,
     text: async () => JSON.stringify({ code: 0, message: 'ok', data }),
+  }
+}
+
+function errorEnvelope(status: number, message: string, reason?: string) {
+  return {
+    ok: false,
+    status,
+    text: async () => JSON.stringify({ code: status, message, ...(reason ? { reason } : {}) }),
   }
 }
 
@@ -50,16 +58,205 @@ function makeRouter(pinia: Pinia) {
   return router
 }
 
-async function mountRegister(pinia: Pinia) {
+async function mountRegister(pinia: Pinia, attachTo?: HTMLElement) {
   const router = makeRouter(pinia)
   await router.push('/register')
   await router.isReady()
   const wrapper = mount(RegisterView, {
+    attachTo,
     global: { plugins: [i18n(), router, pinia] },
   })
   await flushPromises()
   return wrapper
 }
+
+describe('signup failure dialog', () => {
+  let host: HTMLDivElement
+  let wrapper: VueWrapper | undefined
+
+  beforeEach(() => {
+    localStorage.clear()
+    host = document.createElement('div')
+    document.body.append(host)
+  })
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = undefined
+    host.remove()
+    vi.unstubAllGlobals()
+  })
+
+  function getDialog(): HTMLElement {
+    const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]')
+    expect(dialog).not.toBeNull()
+    return dialog!
+  }
+
+  it('lets an existing email sign in instead, without losing fields when returning to edit', async () => {
+    const pinia = createPinia()
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(409, 'email already exists'))
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(pinia, host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('used@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/v1/auth/register', expect.objectContaining({ method: 'POST' }))
+    const dialog = getDialog()
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe('Email already registered')
+    expect(dialog.textContent).not.toContain('email already exists')
+    const [backToEdit, goToSignIn] = dialog.querySelectorAll('button')
+    expect(backToEdit?.textContent?.trim()).toBe('Back to edit')
+    expect(goToSignIn?.textContent?.trim()).toBe('Go to sign in')
+    expect(document.activeElement).toBe(backToEdit)
+
+    backToEdit!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(wrapper.vm.$router.currentRoute.value.path).toBe('/register')
+    expect(email.element.value).toBe('used@example.invalid')
+    expect(password!.element.value).toBe('signup-password')
+    expect(confirmation!.element.value).toBe('signup-password')
+    expect(document.activeElement).toBe(email.element)
+
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    getDialog().querySelectorAll('button')[1]!.click()
+    await flushPromises()
+    expect(wrapper.vm.$router.currentRoute.value.path).toBe('/login')
+    expect(useAuthStore(pinia).isAuthenticated).toBe(false)
+  })
+
+  it.each([
+    { status: 409, message: 'email already exists', title: 'Email already registered', signIn: true },
+    { status: 429, message: '<b>private server details</b>', title: 'Could not send verification code', signIn: false },
+  ])('shows the right verification-code dialog for HTTP $status', async ({ status, message, title, signIn }) => {
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(status, message))
+    stubPublicSettings({ registration_enabled: true, email_verify_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    await email.setValue('used@example.invalid')
+    const send = wrapper.findAll('button').find((button) => button.text() === 'Send code')
+    expect(send?.attributes('disabled')).toBeUndefined()
+    send!.element.click()
+    await flushPromises()
+
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/v1/auth/send-verify-code', expect.objectContaining({ method: 'POST' }))
+    const dialog = getDialog()
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe(title)
+    expect(dialog.textContent).not.toContain(message)
+    const buttons = Array.from(dialog.querySelectorAll('button'), (button) => button.textContent?.trim())
+    expect(buttons).toEqual(signIn ? ['Back to edit', 'Go to sign in'] : ['Back to edit'])
+    if (!signIn) expect(dialog.textContent).toContain('Too many attempts.')
+
+    dialog.querySelector('button')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(email.element.value).toBe('used@example.invalid')
+    expect(document.activeElement).toBe(email.element)
+  })
+
+  it.each([
+    {
+      status: 409,
+      title: 'Email already registered',
+      text: 'This email address is already associated with an account. Sign in if it is yours, or go back to use a different email address.',
+      signIn: true,
+    },
+    {
+      status: 429,
+      title: 'Could not complete registration',
+      text: 'Too many attempts. Wait a moment, then try again.',
+      signIn: false,
+    },
+    {
+      status: 500,
+      title: 'Could not complete registration',
+      text: 'The service could not process the request. Try again shortly.',
+      signIn: false,
+    },
+    {
+      status: 400,
+      title: 'Could not complete registration',
+      text: 'Check your email address, password, and any invitation code, then try again.',
+      signIn: false,
+    },
+    {
+      status: 422,
+      title: 'Could not complete registration',
+      text: 'Check your email address, password, and any invitation code, then try again.',
+      signIn: false,
+    },
+  ])('keeps reasonless registration failures useful for HTTP $status', async ({ status, title, text, signIn }) => {
+    const privateMessage = '<b>private server details</b>'
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(status, privateMessage))
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('new@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(request).toHaveBeenCalledWith('/api/v1/auth/register', expect.objectContaining({ method: 'POST' }))
+    const dialog = getDialog()
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe(title)
+    expect(dialog.textContent).toContain(text)
+    expect(dialog.textContent).not.toContain('private server details')
+    const buttons = Array.from(dialog.querySelectorAll('button'), (button) => button.textContent?.trim())
+    expect(buttons).toEqual(signIn ? ['Back to edit', 'Go to sign in'] : ['Back to edit'])
+  })
+
+  it('shows localized network feedback for fetch transport failures', async () => {
+    const request = vi.fn<FetchMock>(async () => { throw new TypeError('offline') })
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('new@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const dialog = getDialog()
+    expect(dialog.textContent).toContain('Check your internet connection, then try again.')
+    expect(dialog.textContent).not.toContain('offline')
+  })
+
+  it('uses the canonical invitation reason instead of matching upstream English', async () => {
+    const rawMessage = 'Provider wording that differs from the legacy invitation message'
+    const request = vi.fn<FetchMock>(async () => errorEnvelope(400, rawMessage, 'INVITATION_CODE_INVALID'))
+    stubPublicSettings({ registration_enabled: true }, request)
+    wrapper = await mountRegister(createPinia(), host)
+    const email = wrapper.get<HTMLInputElement>('input[type="email"]')
+    const [password, confirmation] = wrapper.findAll<HTMLInputElement>('input[type="password"]')
+    await email.setValue('invited@example.invalid')
+    await password!.setValue('signup-password')
+    await confirmation!.setValue('signup-password')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const dialog = getDialog()
+    expect(dialog.querySelector('h2')?.textContent?.trim()).toBe('Could not complete registration')
+    expect(dialog.textContent).toContain(en.auth.signupFailure.invitationInvalid)
+    expect(dialog.textContent).toContain(en.auth.invitationInvalid)
+    expect(dialog.textContent).not.toContain(rawMessage)
+    const buttons = Array.from(dialog.querySelectorAll('button'), (button) => button.textContent?.trim())
+    expect(buttons).toEqual(['Back to edit'])
+  })
+})
 
 describe('registration gating', () => {
   beforeEach(() => {

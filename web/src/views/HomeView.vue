@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/LocaleSwitcher.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
+import StatusBadge from '@/components/StatusBadge.vue'
 import Button from '@/components/primitives/Button.vue'
 import { logoUrl } from '@/lib/assets'
 import { useAuthStore } from '@/stores/auth'
@@ -15,8 +16,6 @@ const auth = useAuthStore()
 const settings = useSettingsStore()
 const theme = useThemeStore()
 const router = useRouter()
-
-/** Injected by the local preview server; we only display it, never add it. */
 
 const registrationLinkEnabled = computed(
   () => settings.settingsReady && settings.registrationEnabled,
@@ -56,16 +55,8 @@ async function onSignIn(): Promise<void> {
   await router.push({ name: 'login' })
 }
 
-function detectMockBadge(): void {
-  if (typeof document === 'undefined') return
-}
-
 onMounted(() => {
   if (!settings.settingsReady && !settings.loading) void settings.loadPublic()
-  detectMockBadge()
-})
-
-onBeforeUnmount(() => {
 })
 </script>
 
@@ -148,12 +139,12 @@ onBeforeUnmount(() => {
           </p>
         </div>
 
-        <aside class="hero__panel" :aria-labelledby="'home-panel-title'">
+        <aside class="hero__panel archive-sheet" aria-labelledby="home-panel-title">
           <div class="panel__head">
             <h2 id="home-panel-title" class="panel__title">
               {{ t('home.workspace.title') }}
             </h2>
-            <span class="panel__badge">{{ t('home.workspace.badge') }}</span>
+            <StatusBadge class="panel__badge">{{ t('home.workspace.badge') }}</StatusBadge>
           </div>
           <div class="panel__heat" aria-hidden="true">
             <span
@@ -178,7 +169,7 @@ onBeforeUnmount(() => {
         </h2>
         <p class="section__lede">{{ t('home.features.lede') }}</p>
         <div class="grid-3">
-          <article v-for="feature in features" :key="feature.title" class="card">
+          <article v-for="feature in features" :key="feature.title" class="card archive-sheet">
             <h3 class="card__title">{{ feature.title }}</h3>
             <p class="card__body">{{ feature.body }}</p>
           </article>
@@ -244,8 +235,6 @@ onBeforeUnmount(() => {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  background: var(--cshell-bg);
-  color: var(--cshell-text);
 }
 
 .site-header {
@@ -262,7 +251,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 1rem;
   width: 100%;
-  max-width: 72rem;
+  max-width: var(--cshell-content-width);
   margin: 0 auto;
   padding: 0.85rem 1.5rem;
 }
@@ -281,9 +270,9 @@ onBeforeUnmount(() => {
 }
 
 .wordmark__name {
-  font-size: 1.2rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
+  font-family: var(--cshell-font-serif);
+  font-size: 1.35rem;
+  font-weight: var(--cshell-weight-regular);
 }
 
 .site-header__actions {
@@ -309,19 +298,25 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
-  padding: 0.45rem 1rem;
-  border-radius: var(--cshell-radius-control);
-  border: 1px solid var(--cshell-border);
+  min-height: var(--cshell-control-height);
+  padding: 0.45rem var(--cshell-space-4);
+  border: 1px solid var(--cshell-control-border);
+  text-align: center;
   text-decoration: none;
-  font-weight: 600;
-  font-size: 0.94rem;
+  font-weight: var(--cshell-weight-medium);
+  font-size: var(--cshell-type-small);
+  line-height: 1.25;
   white-space: nowrap;
 }
 
 .btn-link--secondary {
   background: var(--cshell-surface);
   color: var(--cshell-text);
+}
+
+.btn-link--secondary:hover {
+  background: var(--cshell-surface-muted);
+  border-color: var(--cshell-text);
 }
 
 .btn-link--disabled {
@@ -332,15 +327,20 @@ onBeforeUnmount(() => {
 }
 
 .btn-link--onAccent {
-  background: rgba(255, 250, 245, 0.14);
-  border-color: rgba(255, 250, 245, 0.5);
-  color: #fffaf5;
+  border-color: currentColor;
+  color: var(--cshell-surface);
+}
+
+.btn-link--onAccent:hover {
+  color: var(--cshell-text);
+  background-color: var(--cshell-surface);
+  border-color: var(--cshell-surface);
 }
 
 .cshell-public main {
   flex: 1;
   width: 100%;
-  max-width: 72rem;
+  max-width: var(--cshell-content-width);
   margin: 0 auto;
   padding: 2.5rem 1.5rem 3.5rem;
   display: grid;
@@ -363,18 +363,12 @@ onBeforeUnmount(() => {
 
 .eyebrow {
   margin: 0;
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--cshell-accent);
 }
 
 .hero__title {
   margin: 0;
-  font-size: clamp(2rem, 4.2vw, 3.1rem);
-  line-height: 1.12;
-  letter-spacing: -0.02em;
+  font-size: var(--cshell-type-page-lg);
+  line-height: var(--cshell-leading-page-lg);
 }
 
 .hero__lede {
@@ -401,16 +395,13 @@ onBeforeUnmount(() => {
 .hero__panel {
   display: grid;
   gap: 1rem;
-  padding: 1.15rem;
-  border-radius: var(--cshell-radius-window);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
-  box-shadow: var(--cshell-shadow);
+  padding: var(--cshell-panel-padding);
   min-width: 0;
 }
 
 .panel__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.6rem;
@@ -418,18 +409,6 @@ onBeforeUnmount(() => {
 
 .panel__title {
   margin: 0;
-  font-size: 0.98rem;
-}
-
-.panel__badge {
-  padding: 0.15rem 0.5rem;
-  border-radius: var(--cshell-radius-badge);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface-muted);
-  color: var(--cshell-text-muted);
-  font-size: 0.7rem;
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .panel__heat {
@@ -440,7 +419,6 @@ onBeforeUnmount(() => {
 
 .panel__heat-cell {
   aspect-ratio: 1;
-  border-radius: 3px;
   background: var(--cshell-heat-0);
 }
 
@@ -488,8 +466,7 @@ onBeforeUnmount(() => {
 
 .section__title {
   margin: 0;
-  font-size: clamp(1.3rem, 2.4vw, 1.65rem);
-  letter-spacing: -0.01em;
+  font-size: var(--cshell-type-compact-title);
 }
 
 .section__lede {
@@ -507,10 +484,7 @@ onBeforeUnmount(() => {
 }
 
 .card {
-  padding: 1.2rem;
-  border-radius: var(--cshell-radius-panel);
-  border: 1px solid var(--cshell-border);
-  background: var(--cshell-surface);
+  padding: var(--cshell-panel-padding);
   min-width: 0;
 }
 
@@ -533,14 +507,13 @@ onBeforeUnmount(() => {
   margin: 0.6rem 0 0;
   padding: 0;
   list-style: none;
-  counter-reset: step;
 }
 
 .step {
   display: grid;
   gap: 0.3rem;
   padding: 1.1rem;
-  border-radius: var(--cshell-radius-panel);
+  border-radius: 0;
   border: 1px solid var(--cshell-border);
   background: var(--cshell-bg-elevated);
   min-width: 0;
@@ -552,10 +525,10 @@ onBeforeUnmount(() => {
   justify-content: center;
   width: 1.7rem;
   height: 1.7rem;
-  border-radius: var(--cshell-radius-badge);
   background: var(--cshell-accent-soft);
-  color: var(--cshell-accent);
-  font-weight: 700;
+  color: var(--cshell-seal);
+  font-family: var(--cshell-font-mono);
+  font-weight: var(--cshell-weight-medium);
   font-size: 0.85rem;
 }
 
@@ -578,9 +551,9 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 1.25rem;
   padding: 1.5rem;
-  border-radius: var(--cshell-radius-window);
-  background: var(--cshell-accent);
-  color: #fffaf5;
+  background: var(--cshell-accent-hover);
+  color: var(--cshell-surface);
+  --cshell-focus: var(--cshell-surface);
 }
 
 .cta-band__copy {
@@ -591,14 +564,14 @@ onBeforeUnmount(() => {
 
 .cta-band__title {
   margin: 0;
-  font-size: clamp(1.2rem, 2.2vw, 1.5rem);
+  font-size: var(--cshell-type-compact-title);
 }
 
 .cta-band__body {
   margin: 0;
   max-width: 34rem;
   font-size: 0.92rem;
-  color: rgba(255, 250, 245, 0.85);
+  color: inherit;
   line-height: 1.55;
 }
 
@@ -610,8 +583,15 @@ onBeforeUnmount(() => {
 }
 
 .cta-band__actions :deep(.cshell-btn--primary) {
-  background: #fffaf5;
-  color: var(--cshell-accent);
+  border-color: var(--cshell-surface);
+  background-color: var(--cshell-surface);
+  color: var(--cshell-text);
+}
+
+.cta-band__actions :deep(.cshell-btn--primary:hover) {
+  border-color: var(--cshell-text);
+  background-color: var(--cshell-text);
+  color: var(--cshell-surface);
 }
 
 .site-footer {
@@ -626,7 +606,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 1rem;
   width: 100%;
-  max-width: 72rem;
+  max-width: var(--cshell-content-width);
   margin: 0 auto;
   padding: 1.25rem 1.5rem;
 }
