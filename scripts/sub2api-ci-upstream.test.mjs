@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 
 import {
   BASELINE_COMMIT,
   DEFAULT_BUILD_NODE_OPTIONS,
+  EMAIL_CATCHER_RECIPIENT_DOMAIN,
   LATEST_IMAGE_TAG,
+  MAILPIT_IMAGE,
   baselineImageTag,
   buildCommand,
   buildSettingsPayload,
   containerNames,
+  emailCatcherEnabled,
   imageRefByDigest,
+  loadEmailCatcher,
   patchDockerfileForMemory,
   pickPlatformDigest,
   sanitize,
@@ -214,4 +222,42 @@ test('buildSettingsPayload enables registration while disabling captcha/email ga
 test('buildSettingsPayload honours the closed-registration toggle', () => {
   assert.equal(buildSettingsPayload({ registrationEnabled: false }).registration_enabled, false);
   assert.throws(() => buildSettingsPayload({ registrationEnabled: 'true' }), /must be a boolean/);
+});
+
+test('Mailpit catcher is pinned and gets a unique container name', () => {
+  assert.equal(MAILPIT_IMAGE, 'docker.io/axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d');
+  assert.equal(EMAIL_CATCHER_RECIPIENT_DOMAIN, 'example.invalid');
+  assert.equal(containerNames('run-a').mailpit, 'cshell-sub2api-mailpit-run-a');
+  assert.notEqual(containerNames('run-a').mailpit, containerNames('run-b').mailpit);
+});
+
+test('email catcher activation accepts only explicit boolean strings', () => {
+  assert.equal(emailCatcherEnabled({}), false);
+  assert.equal(emailCatcherEnabled({ SUB2API_EMAIL_CATCHER: 'false' }), false);
+  assert.equal(emailCatcherEnabled({ SUB2API_EMAIL_CATCHER: 'true' }), true);
+  for (const value of ['1', 'TRUE', ' true ']) {
+    assert.throws(() => emailCatcherEnabled({ SUB2API_EMAIL_CATCHER: value }), /exactly true or false/);
+  }
+});
+
+test('Mailpit manifest cannot direct browser credentials to a non-loopback API', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'cshell-mailpit-manifest-test-'));
+  const manifestPath = join(directory, 'manifest.json');
+  try {
+    await writeFile(manifestPath, JSON.stringify({
+      mailpit: {
+        apiUrl: 'http://192.0.2.1:8025',
+        secretPath: join(directory, 'browser-auth.json'),
+        stateDir: directory,
+        username: 'cshell-ci',
+        recipientDomain: 'example.invalid',
+      },
+    }), { mode: 0o600 });
+    await assert.rejects(
+      loadEmailCatcher({ SUB2API_EMAIL_CATCHER: 'true', SUB2API_MANIFEST: manifestPath }),
+      /loopback HTTP origin/,
+    );
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

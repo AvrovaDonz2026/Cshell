@@ -14,7 +14,7 @@ node scripts/cshell-local-real.mjs reset  # stop and wipe database volume
 
 The launcher binds only to loopback: Cshell at `http://127.0.0.1:18080`, upstream at `http://127.0.0.1:18081`. It provisions a real Sub2API container (default latest image resolved/pinned by digest), PostgreSQL and Redis, builds production `web/dist` and Cshell when stale, and verifies a real login. Generated credentials are stored in `artifacts/local-real/state.json` with mode 0600; `start` prints the account credentials required for browser login. `stop` tears down services but preserves database data; `reset` deletes the database volume so the next start creates a clean registration state. Do not commit or share the state file.
 
-Real model inference, payment settlement, outbound email, and OAuth/Passkey provider flows are intentionally not exercised. An empty real account may legitimately have no keys or usage; assertions must distinguish the documented empty state from errors.
+Real model inference, payment settlement, external outbound email, and OAuth/Passkey provider flows are intentionally not exercised. An empty real account may legitimately have no keys or usage; assertions must distinguish the documented empty state from errors. The CI browser gate is the exception: it uses a pinned local Mailpit catcher for OTP delivery and never contacts an external mail provider.
 
 ## Proxy protocol unit tests (not UI functional acceptance)
 
@@ -39,7 +39,7 @@ This is a presentation check performed in the real-backend browser acceptance ru
 
 - `static` — Bot unit tests against a real Redis container (`bot-real-redis-tests`), then Rust license gate, fmt, tests, a debug Cshell build for the smoke harness, proxy smoke tests, clippy, web dependency install, lint, typecheck, tests, build, the npm license gate (after the web build, mirroring CI), release artifact packaging/check, and harness unit tests.
 - `image` — container image build, plus create/export/release-contents inspection and cleanup of the temporary container and image.
-- `backends` — for each selected mode: provision an isolated real Sub2API instance (`up`), configure it through the real admin API (`configure`), register a regular test user on the upstream, start the Cshell binary on a random loopback port, assert the mismatched-email relay returns 403, then run the API integration contract (`scripts/sub2api-integration.mjs`) and the Chromium browser gate (`scripts/sub2api-browser.mjs`). With no `--mode`, both `baseline-source` and `latest-image` run; `--mode=<name>` selects a single one.
+- `backends` — each invocation provisions a separate per-run environment and manifest for every selected mode. Sub2API resource names are generated uniquely by `up`; teardown uses that run's manifest rather than fixed profile names or broad cleanup. The lane configures through the real admin API, registers a regular test user upstream, starts Cshell on loopback, checks the mismatched-email relay, then runs the API integration contract and Chromium browser gate. With no `--mode`, both `baseline-source` and `latest-image` run; `--mode=<name>` selects one. The local runner starts pinned Mailpit and automatically passes `SUB2API_EMAIL_CATCHER=true` plus the per-run `SUB2API_MANIFEST` to the browser gate. As in CI, real OTP delivery, registration, fresh-context password login, and restored email-verification state are required; missing catcher or delivery fails closed. The API integration step runs without the catcher.
 - `bot` — the Bot end-to-end contract described in the next section.
 - `status` — prints a JSON document (container engine, engine version, and the list of leftover `cshell-*` containers from previous runs).
 - `cleanup` — force-removes leftover `cshell-*` containers, volumes, and networks; fails if any leftovers remain.
@@ -56,25 +56,26 @@ The contract verifies that an unauthenticated relay request is rejected with 401
 
 ## Real-backend browser gate
 
-CI runs `scripts/sub2api-browser.mjs` against the production bundle and real Sub2API, for both fixed source baseline `2af3f1e15c98c893a89255a037f551046883b8c0` and latest image pinned to its resolved digest. It fails closed on missing credentials, unavailable upstream, interactive captcha, non-loopback base URL, runtime/console/request/HTTP errors, and undeclared negative responses. CI separately runs `scripts/sub2api-integration.mjs` for real API contracts. See [compatibility.md](compatibility.md) for CI and historical evidence boundaries.
+CI runs `scripts/sub2api-browser.mjs` against the production bundle and real Sub2API, for both fixed source baseline `2af3f1e15c98c893a89255a037f551046883b8c0` and latest image pinned to its resolved digest. The browser matrix job is the only job with job-wide `SUB2API_EMAIL_CATCHER: 'true'`; it keeps a single browser invocation and the existing `SUB2API_MANIFEST`. The gate itself fails closed on a malformed flag, missing manifest/Mailpit catcher, missing credentials, unavailable upstream, interactive captcha, non-loopback base URL, runtime/console/request/HTTP errors, and undeclared negative responses. It temporarily enables email verification, sends/receives a real OTP for the unique recipient via the isolated Mailpit, registers and proves a fresh-context password login, then restores/read-backs verification disabled before the existing no-code scenarios. CI separately runs `scripts/sub2api-integration.mjs` with no email catcher for real API contracts. See [compatibility.md](compatibility.md) for CI and historical evidence boundaries.
 
-The browser gate covers production asset serving/deep links, guest pages, real registered-account login, desktop light/dark and mobile localized UI, theme/locale persistence, section and drawer navigation, preference/settings gates, dialogs and focus/Escape hierarchy (including nested selects), real key create/edit/delete, Usage's four scales and applied filters, real empty-data states, profile update/revert, logout/protected redirects, admin redirect, and billing paths that never claim an unpaid order is paid. Only exact, declared negative responses are tolerated; stale same-origin usage GET cancellations are narrowly tolerated.
+The browser gate covers production asset serving/deep links, guest pages, real registered-account login, real OTP email registration via the isolated Mailpit (exact unique recipient, 6-digit code, registration, fresh-context password login, and restored email-verification state), desktop light/dark and mobile localized UI, theme/locale persistence, section and drawer navigation, preference/settings gates, dialogs and focus/Escape hierarchy (including nested selects), real key create/edit/delete, Usage's four scales and applied filters, real empty-data states, profile update/revert, logout/protected redirects, admin redirect, and billing paths that never claim an unpaid order is paid. Only exact, declared negative responses are tolerated; stale same-origin usage GET cancellations are narrowly tolerated.
 
-Manual execution against a running local real loop:
+Manual execution requires the email-catcher manifest produced by the fixture; a bare local preview has no Mailpit catcher and the gate fails closed.
 
 ```sh
-node scripts/cshell-local-real.mjs start
-# Set the credentials printed by start in the environment (do not save them in source).
+# Use the CI/local fixture that provisions the pinned Mailpit and writes SUB2API_MANIFEST.
 CSHELL_BASE_URL=http://127.0.0.1:18080 \
 SUB2API_TEST_EMAIL=... SUB2API_TEST_PASSWORD=... \
 SUB2API_ADMIN_EMAIL=... SUB2API_ADMIN_PASSWORD=... \
-SUB2API_UPSTREAM_ID=<commit-or-image-digest> node scripts/sub2api-browser.mjs
+SUB2API_UPSTREAM_ID=<commit-or-image-digest> \
+SUB2API_MANIFEST=<manifest.json> \
+SUB2API_EMAIL_CATCHER=true \
+node scripts/sub2api-browser.mjs
 ```
 
-A prior full live local run of the real latest-image loop is recorded in the migration notes in this repository. It is prior evidence, not a claim that this interrupted migration reran containers or browser acceptance. CI results are pending until this work is pushed and workflow execution completes.
 
 ## Auth header locale label alignment — 2026-11-25
 
 The compact auth-header language trigger now centers only the selected locale label; its listbox option labels remain start/left aligned and retain 44px hit targets. Verified against the refreshed real production bundle through Cshell at `127.0.0.1:18080`: selected `中文` computed `text-align:center`, both options computed `text-align:start`, option height 44px, theme control height 44px. The earlier computed-style check had loaded a stale server bundle; verification was repeated after `pnpm --dir web build` and browser reload.
 
-Frontend verification: `lint:check`, `typecheck`, **21 test files / 142 tests**, and `git diff --check` passed. The specific alignment is verified in the real browser; local state remains uncommitted.
+Frontend verification: `lint:check`, `typecheck`, **21 test files / 142 tests**, and `git diff --check` passed. The specific alignment was verified in the real browser.

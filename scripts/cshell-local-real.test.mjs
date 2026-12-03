@@ -334,6 +334,7 @@ test('fixed container names are stable and share the cshell-local- prefix', () =
     db: 'cshell-local-db',
     redis: 'cshell-local-redis',
     upstream: 'cshell-local-sub2api',
+    mailpit: 'cshell-local-mailpit',
     dataVolume: 'cshell-local-data',
     dbDataVolume: 'cshell-local-dbdata',
   });

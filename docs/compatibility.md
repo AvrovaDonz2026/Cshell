@@ -100,17 +100,23 @@ ENV NODE_OPTIONS=${CSHELL_BUILD_NODE_OPTIONS}
 | 支付 provider | `GET /api/v1/admin/payment/providers` | 同上 |
 
 写入内容（`buildSettingsPayload()`）：开启 `registration_enabled`（按 `CI_REGISTRATION_ENABLED`
-取 true/false）、关闭 `email_verify_enabled`、清空 SMTP 字段、关闭 turnstile/腾讯/阿里云验证码、
-关闭邀请码与登录协议。写后必须读回并逐字段比对；`PUT` 是全量语义，但后端对未发送的
-value 型字段保持原值（`omittedSettingKeys`），所以只发送需要变更的字段。
+取 true/false）、默认关闭 `email_verify_enabled` 并清空 SMTP 字段、关闭 turnstile/腾讯/阿里云验证码、
+关闭邀请码与登录协议。只有 `sub2api-browser` 的两个矩阵项设置 job-wide
+`SUB2API_EMAIL_CATCHER: 'true'`；API integration 不设置。browser gate 保持单个调用和既有
+`SUB2API_MANIFEST`，自己 fail-closed 要求 manifest 中的 Mailpit catcher；它在门控 Chromium 流程中
+临时开启 `email_verify_enabled`、通过隔离 Mailpit 投递/读取唯一收件人的 6 位 OTP、完成真实注册与
+密码登录，再恢复并读回关闭状态，随后才运行既有 no-code 场景。写后必须读回并逐字段比对；`PUT` 是全量语义，
+但后端对未发送的 value 型字段保持原值（`omittedSettingKeys`），所以只发送需要变更的字段。
 
 **明确失败而不猜测**：读回时缺少必需字段、字段值与期望不符、公网设置仍报告验证码开启、
 支付配置读取失败、provider 列表非空——任一情况直接非零退出并给出字段名，绝不静默继续。
 不支持的配置（例如上游改成需要无法自动化的二次确认）会使 job 失败，而不是降低断言。
 
-**不做的真实外部动作**：不发送邮件（`email_verify_enabled=false` 且无 SMTP）、不调用真实验证码
-供应商、不配置真实支付 provider、不发起真实支付或模型调用。支付失败路径是在**禁用**状态下验证的
-拒绝语义；真实支付成功与结算流程不在测试范围内。
+**不做的真实外部动作**：不发送外部邮件、不调用真实验证码供应商、不配置真实支付 provider、
+不发起真实支付或模型调用。支付失败路径是在**禁用**状态下验证的拒绝语义；真实支付成功与结算流程
+不在测试范围内。browser 的 OTP 只投递到同一 job 的 pinned Mailpit catcher，收件人按 run/backend
+唯一生成；OTP、邮件正文、Mailpit 凭据、截图和 trace 不进入上传证据。API integration 始终不设置
+`SUB2API_EMAIL_CATCHER`，保持原来的无邮件验证行为。
 
 ## 真实协议检查（`scripts/sub2api-integration.mjs`）
 
@@ -243,3 +249,5 @@ CI 的真实后端功能浏览器测试仅由 `scripts/sub2api-browser.mjs` 执�
 ## Local shared CI runner
 
 `node scripts/ci-local.mjs` mirrors the required jobs of `.github/workflows/ci.yml` and takes a subcommand as its first positional argument: `all` (default; static checks, image, backends, bot), `static`, `image`, `backends`, `bot`, `status`, and `cleanup`. Without `--mode`, the backend matrix runs pinned `baseline-source` and digest-resolved `latest-image`; `--mode=<name>` narrows it to one (single value, last one wins; it also selects the mode for `bot`). `--engine=docker|podman` selects the container engine (auto-detected when omitted, Podman when Docker is absent), and `--checks=<names>` reruns only named `static` phases. Sanitized reports, per-backend manifests, browser artifacts, and stage output are stored beneath `artifacts/ci-local/<run-id>/`; see `docs/validation.md` for the full subcommand and Bot end-to-end contract description.
+
+When the browser gate requires the email catcher, the local lane must pass `SUB2API_EMAIL_CATCHER=true` and the same `SUB2API_MANIFEST` fixture it provisioned; a bare preview has no Mailpit catcher and the gate fails closed. CI remains the authoritative OTP gate.

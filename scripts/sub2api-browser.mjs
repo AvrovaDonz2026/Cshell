@@ -25,7 +25,7 @@
  */
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { access, mkdir, open, unlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, open, readFile, unlink, writeFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
@@ -61,6 +61,7 @@ if (parsedBase.pathname !== '/' || parsedBase.search || parsedBase.hash) {
 }
 const baseUrl = parsedBase.origin
 const baseOrigin = parsedBase.origin
+const sensitiveDiagnosticValues = new Set()
 
 const env = {
   email: process.env.SUB2API_TEST_EMAIL || '',
@@ -82,6 +83,72 @@ if (env.email.toLowerCase() === env.adminEmail.toLowerCase()) {
   failConfig('SUB2API_TEST_EMAIL must be a non-admin account distinct from SUB2API_ADMIN_EMAIL')
 }
 if (!env.upstream) failConfig('Missing required environment: SUB2API_UPSTREAM_ID')
+const emailCatcherFlag = process.env.SUB2API_EMAIL_CATCHER
+let emailCatcherRequired = false
+let provisioner = null
+if (emailCatcherFlag !== undefined) {
+  try {
+    provisioner = await import('./sub2api-ci-upstream.mjs')
+  } catch {
+    failConfig('SUB2API_EMAIL_CATCHER requires the provisioner helpers')
+  }
+  if (typeof provisioner.emailCatcherEnabled !== 'function') {
+    failConfig('SUB2API_EMAIL_CATCHER requires provisioner export emailCatcherEnabled')
+  }
+  try {
+    emailCatcherRequired = provisioner.emailCatcherEnabled(process.env)
+  } catch {
+    failConfig('SUB2API_EMAIL_CATCHER must be exactly "true" or "false" when set')
+  }
+}
+const EMAIL_REGISTRATION_CHECK = 'real email registration is delivered, authenticated, and password-login capable'
+let emailCatcher = null
+let emailCatcherManifest = null
+let configureEmailVerification = null
+if (emailCatcherRequired) {
+  const manifestPath = process.env.SUB2API_MANIFEST
+  if (!manifestPath) failConfig('SUB2API_EMAIL_CATCHER=true requires SUB2API_MANIFEST')
+  try {
+    emailCatcherManifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  } catch {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires a readable JSON manifest')
+  }
+  if (!emailCatcherManifest || typeof emailCatcherManifest !== 'object' || Array.isArray(emailCatcherManifest)) {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires a manifest object')
+  }
+  if (typeof provisioner.loadEmailCatcher !== 'function' || typeof provisioner.configureEmailVerification !== 'function') {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires loadEmailCatcher and configureEmailVerification')
+  }
+  try {
+    emailCatcher = await provisioner.loadEmailCatcher(process.env)
+  } catch {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires an available isolated Mailpit catcher')
+  }
+  let mailpitUrl
+  try {
+    mailpitUrl = new URL(emailCatcher?.apiUrl)
+  } catch {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires a valid loopback Mailpit API URL')
+  }
+  if (
+    mailpitUrl.protocol !== 'http:' || !LOOPBACK.has(mailpitUrl.hostname) ||
+    mailpitUrl.pathname !== '/' || mailpitUrl.search || mailpitUrl.hash ||
+    mailpitUrl.username || mailpitUrl.password
+  ) {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires a loopback Mailpit HTTP origin')
+  }
+  if (
+    typeof emailCatcher.username !== 'string' || !emailCatcher.username ||
+    typeof emailCatcher.password !== 'string' || !emailCatcher.password ||
+    emailCatcher.recipientDomain !== 'example.invalid'
+  ) {
+    failConfig('SUB2API_EMAIL_CATCHER=true requires isolated Mailpit credentials and recipient domain')
+  }
+  emailCatcher = { ...emailCatcher, apiUrl: mailpitUrl.origin }
+  configureEmailVerification = provisioner.configureEmailVerification
+  sensitiveDiagnosticValues.add(emailCatcher.username)
+  sensitiveDiagnosticValues.add(emailCatcher.password)
+}
 
 const artifactsDir = path.resolve(
   root,
@@ -112,13 +179,19 @@ const QUERY_SECRET = new RegExp(
   'gi',
 )
 
-/** Redact bearer tokens and secret query parameters from any diagnostic text. */
+/** Redact bearer tokens, configured credentials and secret query parameters. */
 function redactText(value) {
-  return String(value)
+  let text = String(value)
     .replace(BEARER, 'Bearer [REDACTED]')
     .replace(QUERY_SECRET, '$1[REDACTED]')
+  for (const secret of sensitiveDiagnosticValues) {
+    if (!secret) continue
+    for (const variant of new Set([secret, encodeURIComponent(secret)])) {
+      text = text.split(variant).join('[REDACTED]')
+    }
+  }
+  return text
 }
-
 /** Redact credentials and secret query parameters from a URL. */
 function redactUrl(value) {
   try {
@@ -160,6 +233,12 @@ const report = {
   expectedNegatives: [],
   /** Upstream admin UI is out of scope (never crawled); its noise is recorded only. */
   adminDiagnostics: [],
+  emailRegistration: {
+    required: emailCatcherRequired,
+    stages: [],
+    failureStage: null,
+    restored: false,
+  },
   screenshots: [],
   passed: false,
 }
@@ -594,7 +673,7 @@ async function check(name, fn, page) {
   } catch (error) {
     report.failures.push({ name, error: redactText(error?.stack || error) })
     report.checks.push({ name, passed: false })
-    console.error('FAIL', name, error?.message || error)
+    console.error('FAIL', name, redactText(error?.message || error))
     if (page) {
       const file = `failure-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase().slice(0, 60)}.png`
       const saved = await page
@@ -658,6 +737,224 @@ async function waitForWorkspace(page) {
   // shell is identified by the app shell plus its content landmark.
   await page.locator('.app-shell').waitFor({ timeout: 30_000 })
   await page.locator('main.shell-content').first().waitFor({ timeout: 30_000 })
+}
+
+function mailpitRecipients(message) {
+  const values = Array.isArray(message?.To) ? message.To : typeof message?.To === 'string' ? [message.To] : []
+  return values
+    .map((recipient) => typeof recipient === 'string' ? recipient : recipient?.Address)
+    .filter((recipient) => typeof recipient === 'string')
+}
+
+async function mailpitApi(pathname) {
+  const authorization = `Basic ${Buffer.from(`${emailCatcher.username}:${emailCatcher.password}`).toString('base64')}`
+  let response
+  try {
+    response = await fetch(new URL(pathname, `${emailCatcher.apiUrl}/`), {
+      headers: { accept: 'application/json', authorization },
+      signal: AbortSignal.timeout(8_000),
+    })
+  } catch {
+    throw new Error('isolated Mailpit API was unavailable')
+  }
+  if (!response.ok) throw new Error(`isolated Mailpit API returned HTTP ${response.status}`)
+  try {
+    return await response.json()
+  } catch {
+    throw new Error('isolated Mailpit API returned malformed JSON')
+  }
+}
+
+async function waitForEmailCode(recipient, sentAt, timeoutMs = 120_000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const query = new URLSearchParams({ query: `to:"${recipient}"`, limit: '10' })
+    const search = await mailpitApi(`/api/v1/search?${query}`)
+    if (!Array.isArray(search?.messages)) throw new Error('Mailpit search response was malformed')
+    const matches = search.messages.filter((message) => {
+      const createdAt = Date.parse(message?.Created ?? '')
+      return (
+        Number.isFinite(createdAt) && createdAt >= sentAt - 1_000 &&
+        mailpitRecipients(message).some((address) => address.toLowerCase() === recipient.toLowerCase())
+      )
+    })
+    if (matches.length > 1) throw new Error('multiple fresh messages matched the unique OTP recipient')
+    if (matches.length === 1) {
+      const messageId = matches[0]?.ID
+      if (typeof messageId !== 'string' || !messageId) throw new Error('Mailpit message identifier was missing')
+      const message = await mailpitApi(`/api/v1/message/${encodeURIComponent(messageId)}`)
+      if (!mailpitRecipients(message).some((address) => address.toLowerCase() === recipient.toLowerCase())) {
+        throw new Error('Mailpit message recipient did not match the unique OTP recipient')
+      }
+      const text = typeof message?.Text === 'string' ? message.Text : ''
+      const codes = [...new Set([...text.matchAll(/\b(\d{6})\b/g)].map((match) => match[1]))]
+      if (codes.length !== 1) throw new Error('OTP email Text did not contain exactly one six-digit code')
+      return codes[0]
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750))
+  }
+  throw new Error('OTP email was not delivered before the deadline')
+}
+
+async function assertPublicEmailVerification(expected) {
+  const settings = envelope(
+    (await request('/api/v1/settings/public')).text,
+    'public email verification settings',
+  )
+  assert.equal(settings.email_verify_enabled, expected, 'public email verification setting did not match')
+}
+
+async function realEmailRegistrationFlow() {
+  const registrationEmail = `cshell-browser-${randomUUID()}@${emailCatcher.recipientDomain}`
+  const registrationPassword = `CshellOtp-${randomUUID()}-aA1!`
+  const transientSecrets = [registrationEmail, registrationPassword]
+  for (const secret of transientSecrets) sensitiveDiagnosticValues.add(secret)
+  let registrationContext = null
+  let loginContext = null
+  let stage = 'configure-on'
+  let primaryError = null
+  let restoreError = null
+  let registeredProfile = null
+
+  try {
+    report.emailRegistration.stages.push(stage)
+    let enabledSettings
+    try {
+      enabledSettings = await configureEmailVerification(emailCatcherManifest, true, process.env)
+    } catch {
+      throw new Error('Mailpit email verification could not be enabled and read back')
+    }
+    assert.equal(enabledSettings?.emailVerificationEnabled, true, 'provisioner did not read back email verification enabled')
+    assert.equal(enabledSettings?.adminSettingsVerified, true, 'provisioner did not verify admin email settings')
+    assert.equal(enabledSettings?.publicSettingsVerified, true, 'provisioner did not verify public email settings')
+    await assertPublicEmailVerification(true)
+
+    stage = 'send-verification-code'
+    report.emailRegistration.stages.push(stage)
+    registrationContext = await browser.newContext({ locale: 'en-US', timezoneId: 'UTC' })
+    await guardExternal(registrationContext)
+    const registrationPage = await registrationContext.newPage()
+    registrationPage.setDefaultTimeout(30_000)
+    registrationPage.setDefaultNavigationTimeout(60_000)
+    track(registrationPage, 'real-email-registration')
+    await registrationPage.goto(`${baseUrl}/register`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+    const emailInput = registrationPage.locator('form input[type="email"]')
+    const passwordInputs = registrationPage.locator('form input[type="password"]')
+    const codeInput = registrationPage.locator('form input[autocomplete="one-time-code"]')
+    const sendButton = registrationPage.locator('form .row button[type="button"]')
+    const submitButton = registrationPage.locator('form button[type="submit"]')
+    await emailInput.waitFor()
+    assert.equal(await passwordInputs.count(), 2, 'registration should request password and confirmation')
+    await emailInput.fill(registrationEmail)
+    await passwordInputs.nth(0).fill(registrationPassword)
+    await passwordInputs.nth(1).fill(registrationPassword)
+    await codeInput.waitFor()
+    assert.equal(await codeInput.evaluate((input) => input.required), true, 'verification code field was not required')
+    assert.equal(await codeInput.evaluate((input) => input.validity.valueMissing), true, 'verification code field was not empty before delivery')
+    assert.equal(await submitButton.isDisabled(), true, 'registration was enabled before code delivery')
+
+    const sendResponse = registrationPage.waitForResponse(
+      (candidate) =>
+        new URL(candidate.url()).pathname === '/api/v1/auth/send-verify-code' &&
+        candidate.request().method() === 'POST',
+      { timeout: 30_000 },
+    )
+    const sentAt = Date.now()
+    await sendButton.click()
+    assert.equal((await sendResponse).status(), 200, 'send verification code endpoint did not return success')
+    await registrationPage.waitForFunction(() => {
+      const button = document.querySelector('form .row button[type="button"]')
+      const text = button?.textContent?.trim() || ''
+      return Boolean(button) && (/^\d+s$/.test(text) || text === 'Resend code')
+    }, null, { timeout: 10_000 })
+
+    stage = 'deliver-and-enter-code'
+    report.emailRegistration.stages.push(stage)
+    const code = await waitForEmailCode(registrationEmail, sentAt)
+    transientSecrets.push(code)
+    sensitiveDiagnosticValues.add(code)
+    await codeInput.fill(code)
+    await registrationPage.waitForFunction(() => {
+      const button = document.querySelector('form button[type="submit"]')
+      return Boolean(button) && !button.disabled
+    }, null, { timeout: 30_000 })
+
+    stage = 'register-and-authenticate'
+    report.emailRegistration.stages.push(stage)
+    const registerResponse = registrationPage.waitForResponse(
+      (candidate) =>
+        new URL(candidate.url()).pathname === '/api/v1/auth/register' &&
+        candidate.request().method() === 'POST',
+      { timeout: 30_000 },
+    )
+    await submitButton.click()
+    assert.equal((await registerResponse).status(), 200, 'real register endpoint did not return success')
+    await registrationPage.waitForURL((url) => url.pathname === '/dashboard', { timeout: 60_000 })
+    await waitForWorkspace(registrationPage)
+    const registrationToken = await storageValue(registrationPage, 'auth_token')
+    assert.ok(registrationToken, 'registration did not persist an authenticated session')
+    const registrationProfileResponse = await request('/api/v1/user/profile', {
+      headers: { authorization: `Bearer ${registrationToken}` },
+    })
+    assert.equal(registrationProfileResponse.response.status, 200, 'registered profile endpoint did not return success')
+    registeredProfile = envelope(registrationProfileResponse.text, 'registered user profile')
+    assert.equal(registeredProfile.email, registrationEmail, 'registered profile identity did not match')
+    assert.notEqual(registeredProfile.role, 'admin', 'real registration unexpectedly created an admin')
+
+    stage = 'fresh-context-password-login'
+    report.emailRegistration.stages.push(stage)
+    loginContext = await browser.newContext({ locale: 'en-US', timezoneId: 'UTC' })
+    await guardExternal(loginContext)
+    const loginPage = await loginContext.newPage()
+    loginPage.setDefaultTimeout(30_000)
+    loginPage.setDefaultNavigationTimeout(60_000)
+    track(loginPage, 'real-email-password-login')
+    await fillLogin(loginPage, registrationEmail, registrationPassword)
+    assert.equal(await storageValue(loginPage, 'auth_token'), null, 'fresh login context unexpectedly had an authenticated token')
+    await loginPage.locator('form button[type="submit"]').click()
+    await loginPage.waitForURL(
+      (url) => url.pathname === '/dashboard' || url.pathname.startsWith('/admin'),
+      { timeout: 60_000 },
+    )
+    assert.equal(new URL(loginPage.url()).pathname, '/dashboard', 'verified non-admin login did not reach the dashboard')
+    await waitForWorkspace(loginPage)
+    const loginToken = await storageValue(loginPage, 'auth_token')
+    assert.ok(loginToken, 'password login did not persist an authenticated session')
+    const loginProfileResponse = await request('/api/v1/user/profile', {
+      headers: { authorization: `Bearer ${loginToken}` },
+    })
+    assert.equal(loginProfileResponse.response.status, 200, 'fresh-context profile endpoint did not return success')
+    const loginProfile = envelope(loginProfileResponse.text, 'fresh-context login profile')
+    assert.equal(loginProfile.email, registrationEmail, 'fresh-context login profile identity did not match')
+    assert.equal(loginProfile.email, registeredProfile.email, 'password login did not authenticate the registered identity')
+    assert.notEqual(loginProfile.role, 'admin', 'fresh-context login unexpectedly used an admin account')
+  } catch (error) {
+    report.emailRegistration.failureStage = stage
+    primaryError = new Error(redactText(error?.stack || error?.message || error))
+  } finally {
+    report.emailRegistration.stages.push('restore-off')
+    try {
+      const restoredSettings = await configureEmailVerification(emailCatcherManifest, false, process.env)
+      assert.equal(restoredSettings?.emailVerificationEnabled, false, 'provisioner did not read back email verification disabled')
+      assert.equal(restoredSettings?.adminSettingsVerified, true, 'provisioner did not verify restored admin email settings')
+      assert.equal(restoredSettings?.publicSettingsVerified, true, 'provisioner did not verify restored public email settings')
+      await assertPublicEmailVerification(false)
+      report.emailRegistration.restored = true
+    } catch {
+      report.emailRegistration.failureStage ||= 'restore-off'
+      restoreError = new Error('Mailpit email verification could not be disabled and read back')
+    }
+    await loginContext?.close().catch(() => {})
+    await registrationContext?.close().catch(() => {})
+    for (const secret of transientSecrets) sensitiveDiagnosticValues.delete(secret)
+  }
+
+  if (primaryError && restoreError) {
+    throw new Error(`${redactText(primaryError?.message || primaryError)}; ${restoreError.message}`)
+  }
+  if (restoreError) throw restoreError
+  if (primaryError) throw primaryError
+  return { delivered: true, registrationAuthenticated: true, passwordLoginVerified: true, restored: true }
 }
 
 /** Count of authenticated app shells; a guest/login page has none. */
@@ -1280,6 +1577,9 @@ try {
     await page.locator('.account-menu__trigger').click()
     await page.locator('.account-menu__logout').click()
     await page.waitForURL((url) => url.pathname === '/login', { timeout: 30_000 })
+    if (emailCatcherRequired) {
+      await check(EMAIL_REGISTRATION_CHECK, realEmailRegistrationFlow)
+    }
 
     await check(
       'synthetic non-existent account is rejected with the exact declared status',
@@ -2306,11 +2606,20 @@ try {
   }
 } catch (error) {
   report.failures.push({ name: 'runner', error: redactText(error?.stack || error) })
-  console.error('GATE ERROR', error?.message || error)
+  console.error('GATE ERROR', redactText(error?.message || error))
 } finally {
   await browser?.close().catch(() => {})
   await unlink(lockPath).catch(() => {})
   report.finishedAt = new Date().toISOString()
+  if (emailCatcherRequired) {
+    const emailCheck = report.checks.find((entry) => entry.name === EMAIL_REGISTRATION_CHECK)
+    if (!emailCheck?.passed || report.emailRegistration.restored !== true) {
+      report.failures.push({
+        name: 'email-registration-required',
+        error: 'required real email registration check did not pass or settings were not restored',
+      })
+    }
+  }
   report.passed =
     report.failures.length === 0 &&
     report.runtimeErrors.length === 0 &&

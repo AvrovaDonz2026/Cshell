@@ -13,10 +13,10 @@
 // stderr so stdout stays machine-readable.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { chmod, lstat, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname, resolve } from 'node:path';
+import { isAbsolute, join, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
@@ -33,6 +33,9 @@ export const DEFAULT_BUILD_NODE_OPTIONS = '--max-old-space-size=4096';
 // some hosts) resolves the same images as docker.
 export const POSTGRES_IMAGE = 'docker.io/library/postgres:16';
 export const REDIS_IMAGE = 'docker.io/library/redis:7';
+export const MAILPIT_IMAGE = 'docker.io/axllent/mailpit@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d';
+export const MAILPIT_SMTP_PORT = 1025;
+export const EMAIL_CATCHER_RECIPIENT_DOMAIN = 'example.invalid';
 export const MANIFEST_SCHEMA_VERSION = 1;
 
 const SECRET_ENV_KEYS = [
@@ -105,6 +108,7 @@ export function containerNames(suffix, prefix = DEFAULT_NAME_PREFIX) {
     db: `${prefix}db-${clean}`,
     redis: `${prefix}redis-${clean}`,
     upstream: `${prefix}${clean}`,
+    mailpit: `${prefix}mailpit-${clean}`,
     dataVolume: `${prefix}data-${clean}`,
   };
 }
@@ -129,6 +133,7 @@ export function fixedContainerNames(prefix) {
     db: `${base}db`,
     redis: `${base}redis`,
     upstream: `${base}sub2api`,
+    mailpit: `${base}mailpit`,
     dataVolume: `${base}data`,
     // Only used when the DB is persisted; CI's tmpfs database has no such volume.
     dbDataVolume: `${base}dbdata`,
@@ -564,6 +569,133 @@ export function parseArgs(argv) {
   return options;
 }
 
+async function createEmailCatcherState() {
+  const stateDir = await mkdtemp(join(tmpdir(), 'cshell-mailpit-'));
+  const username = 'cshell-ci';
+  const password = randomBytes(24).toString('base64url');
+  const browserSecretPath = join(stateDir, 'browser-auth.json');
+  const smtpAuthPath = join(stateDir, 'smtp-auth');
+  const certPath = join(stateDir, 'smtp.crt');
+  const keyPath = join(stateDir, 'smtp.key');
+  try {
+    await writeFile(browserSecretPath, `${JSON.stringify({ username, password })}\n`, { mode: 0o600 });
+    await writeFile(smtpAuthPath, `${username}:${password}\n`, { mode: 0o644 });
+    const cert = spawnSync('openssl', [
+      'req', '-x509', '-newkey', 'rsa:2048', '-sha256', '-nodes', '-days', '3650',
+      '-keyout', keyPath, '-out', certPath, '-subj', '/CN=mailpit',
+      '-addext', 'basicConstraints=critical,CA:TRUE',
+      '-addext', 'keyUsage=critical,keyCertSign,digitalSignature,keyEncipherment',
+      '-addext', 'extendedKeyUsage=serverAuth',
+      '-addext', 'subjectAltName=DNS:mailpit',
+    ], { encoding: 'utf8' });
+    if (cert.status !== 0) throw new Error('could not generate isolated Mailpit TLS certificate');
+    await chmod(certPath, 0o644);
+    await chmod(keyPath, 0o644);
+    return { stateDir, username, password, browserSecretPath, smtpAuthPath, certPath, keyPath, caPath: certPath };
+  } catch (error) {
+    await rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+export function emailCatcherEnabled(env = process.env) {
+  const value = String(env.SUB2API_EMAIL_CATCHER || '');
+  if (value !== '' && value !== 'true' && value !== 'false') {
+    throw new Error('SUB2API_EMAIL_CATCHER must be exactly true or false');
+  }
+  return value === 'true';
+}
+
+function loopbackHttpUrl(value, label) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${label} must be a loopback HTTP origin`);
+  }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
+      url.pathname !== '/' || url.search || url.hash) {
+    throw new Error(`${label} must be a loopback HTTP origin`);
+  }
+  return url.origin;
+}
+
+function privateMailpitStateDir(value) {
+  if (typeof value !== 'string' || !value) return null;
+  const stateDir = resolve(value);
+  const tempRoot = resolve(tmpdir());
+  const stateRelative = relative(tempRoot, stateDir);
+  if (!stateRelative || stateRelative.startsWith('..') || isAbsolute(stateRelative) ||
+      !stateDir.split(/[\\/]/).at(-1).startsWith('cshell-mailpit-')) return null;
+  return stateDir;
+}
+
+async function removeEmailCatcherState(stateDirValue) {
+  const stateDir = privateMailpitStateDir(stateDirValue);
+  if (stateDir) await rm(stateDir, { recursive: true, force: true });
+}
+
+export async function loadEmailCatcher(env = process.env) {
+  if (!emailCatcherEnabled(env)) throw new Error('SUB2API_EMAIL_CATCHER=true is required for real email registration');
+  const manifestPath = env.SUB2API_MANIFEST;
+  if (!manifestPath) throw new Error('SUB2API_MANIFEST is required for the email catcher');
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  } catch {
+    throw new Error('could not read the email catcher manifest');
+  }
+  const catcher = manifest?.mailpit;
+  const stateDir = privateMailpitStateDir(catcher?.stateDir);
+  if (!catcher || typeof catcher.apiUrl !== 'string' || typeof catcher.secretPath !== 'string' || !stateDir ||
+      catcher.username !== 'cshell-ci' || catcher.recipientDomain !== EMAIL_CATCHER_RECIPIENT_DOMAIN) {
+    throw new Error('manifest does not contain a complete isolated Mailpit catcher');
+  }
+  const apiUrl = loopbackHttpUrl(catcher.apiUrl, 'Mailpit API URL');
+  const secretPath = resolve(catcher.secretPath);
+  if (secretPath !== join(stateDir, 'browser-auth.json')) {
+    throw new Error('Mailpit credentials are outside the private catcher directory');
+  }
+  let secret;
+  try {
+    const stateInfo = await lstat(stateDir);
+    const secretInfo = await lstat(secretPath);
+    if (!stateInfo.isDirectory() || (stateInfo.mode & 0o077) !== 0 || !secretInfo.isFile() || (secretInfo.mode & 0o077) !== 0) {
+      throw new Error('unsafe secret permissions');
+    }
+    secret = JSON.parse(await readFile(secretPath, 'utf8'));
+  } catch {
+    throw new Error('Mailpit credentials are missing or not private');
+  }
+  if (secret?.username !== catcher.username || typeof secret?.password !== 'string' || secret.password.length < 24) {
+    throw new Error('Mailpit credentials are incomplete');
+  }
+  return { apiUrl, username: secret.username, password: secret.password, recipientDomain: catcher.recipientDomain };
+}
+
+async function waitForMailpit(apiUrl, username, password, { timeoutMs = 120_000, intervalMs = 1_000 } = {}) {
+  const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${apiUrl}/api/v1/messages?limit=1`, {
+        headers: { authorization },
+        signal: AbortSignal.timeout(5_000),
+      });
+      await response.body?.cancel();
+      if (response.ok) return;
+    } catch {
+      // Retry until the bounded startup deadline.
+    }
+    await new Promise(resolve => setTimeout(resolve, intervalMs));
+  }
+  throw new Error('isolated Mailpit API did not become ready');
+}
+
+function bindMount(source, target) {
+  return `type=bind,source=${source},target=${target},readonly`;
+}
+
 async function provision({
   engine,
   mode,
@@ -576,13 +708,14 @@ async function provision({
   timings,
   hostPort: requestedHostPort = null,
   persistDbData = false,
+  mailpit = null,
 }) {
   const created = [];
   // A randomized suffix never collides, so a pre-existing network there means a stale
   // resource is in the way. A fixed local profile reuses the same names every run, so
   // any surviving containers from an earlier (possibly partial) start must go first or
   // `run --name` fails on the name conflict.
-  for (const container of [names.upstream, names.redis, names.db]) {
+  for (const container of [...(mailpit && names.mailpit ? [names.mailpit] : []), names.upstream, names.redis, names.db]) {
     if (container && !removeContainer(engine, container)) {
       throw new Error(`could not free container name ${container}; remove it manually and retry`);
     }
@@ -590,7 +723,7 @@ async function provision({
   // The DB password is supplied by the caller for a persisted local profile, so the
   // volume must survive restarts; an empty database is produced by `wipe-data`/`reset`.
   runEngine(engine, ['network', 'rm', '--force', names.network], { allowFailure: true, quiet: true });
-  runEngine(engine, ['network', 'create', '--driver', 'bridge', names.network]);
+  runEngine(engine, ['network', 'create', ...(mailpit ? ['--internal'] : []), '--driver', 'bridge', names.network]);
 
   runEngine(engine, [
     'run', '--detach',
@@ -629,10 +762,37 @@ async function provision({
   const redisHealth = await waitForContainer(engine, names.redis);
   if (!redisHealth.ok) throw new Error(`redis container did not become healthy (state: ${redisHealth.state})`);
 
+  let mailpitUrl = null;
+  if (mailpit) {
+    runEngine(engine, [
+      'run', '--detach',
+      '--name', names.mailpit,
+      '--network', names.network,
+      '--network-alias', 'mailpit',
+      '--publish', '127.0.0.1::8025',
+      '--mount', bindMount(mailpit.smtpAuthPath, '/run/secrets/mailpit-auth'),
+      '--mount', bindMount(mailpit.certPath, '/run/secrets/mailpit.crt'),
+      '--mount', bindMount(mailpit.keyPath, '/run/secrets/mailpit.key'),
+      '-e', 'MP_UI_AUTH_FILE=/run/secrets/mailpit-auth',
+      '-e', 'MP_SMTP_AUTH_FILE=/run/secrets/mailpit-auth',
+      '-e', 'MP_SMTP_REQUIRE_STARTTLS=true',
+      '-e', 'MP_SMTP_TLS_CERT=/run/secrets/mailpit.crt',
+      '-e', 'MP_SMTP_TLS_KEY=/run/secrets/mailpit.key',
+      '-e', 'MP_SMTP_ALLOWED_RECIPIENTS=@example\\.invalid$',
+      '-e', 'MP_DISABLE_VERSION_CHECK=true',
+      MAILPIT_IMAGE,
+    ]);
+    created.push(names.mailpit);
+    const apiPort = publishedPort(engine, names.mailpit, 8025);
+    if (!apiPort) throw new Error(`could not determine the published loopback API port for ${names.mailpit}`);
+    mailpitUrl = `http://127.0.0.1:${apiPort}`;
+    await waitForMailpit(mailpitUrl, mailpit.username, mailpit.password);
+  }
+
   const publish = requestedHostPort
     ? `127.0.0.1:${validateHostPort(requestedHostPort)}:${UPSTREAM_INTERNAL_PORT}`
     : `127.0.0.1::${UPSTREAM_INTERNAL_PORT}`;
-  runEngine(engine, [
+  const upstreamArgs = [
     'run', '--detach',
     '--name', names.upstream,
     '--network', names.network,
@@ -658,8 +818,12 @@ async function provision({
     '-e', `ADMIN_EMAIL=${adminEmail}`,
     '-e', `ADMIN_PASSWORD=${adminPassword}`,
     '-e', `JWT_SECRET=${jwtSecret}`,
-    imageReference,
-  ]);
+  ];
+  if (mailpit) {
+    upstreamArgs.push('--mount', bindMount(mailpit.caPath, '/run/mailpit-ca.crt'), '-e', 'SSL_CERT_FILE=/run/mailpit-ca.crt');
+  }
+  upstreamArgs.push(imageReference);
+  runEngine(engine, upstreamArgs);
   created.push(names.upstream);
 
   const hostPort = publishedPort(engine, names.upstream, UPSTREAM_INTERNAL_PORT);
@@ -673,7 +837,7 @@ async function provision({
     const tail = sanitize(`${logs.stdout || ''}\n${logs.stderr || ''}`).slice(-4000);
     throw new Error(`upstream did not become healthy at ${upstreamUrl}/health (last: ${health.status}, attempts: ${health.attempts})\n${tail}`);
   }
-  return { created, health, upstreamUrl, hostPort };
+  return { created, health, upstreamUrl, hostPort, mailpitUrl };
 }
 
 export async function commandResolve(options, env) {
@@ -722,6 +886,8 @@ export async function commandUp(options, env) {
   const adminEmail = options['admin-email'] || env.SUB2API_ADMIN_EMAIL || env.ADMIN_EMAIL;
   const adminPassword = options['admin-password'] || env.SUB2API_ADMIN_PASSWORD || env.ADMIN_PASSWORD;
   if (!adminEmail || !adminPassword) throw new Error('SUB2API_ADMIN_EMAIL and SUB2API_ADMIN_PASSWORD are required for up');
+  const catcherEnabled = emailCatcherEnabled(env);
+  let mailpit = null;
 
   const dbPassword = options['db-password'] || env.SUB2API_DB_PASSWORD || randomBytes(18).toString('base64url');
   const jwtSecret = options['jwt-secret'] || env.SUB2API_JWT_SECRET || randomBytes(32).toString('hex');
@@ -750,6 +916,7 @@ export async function commandUp(options, env) {
     timings,
     status: 'provisioning',
     createdAt: new Date().toISOString(),
+    mailpit: null,
   };
   await writeManifest(manifestPath, manifest);
 
@@ -780,8 +947,23 @@ export async function commandUp(options, env) {
     };
   }
   timings.resolveMs = Date.now() - resolveStarted - timings.buildMs;
+  mailpit = catcherEnabled ? await createEmailCatcherState() : null;
+  if (mailpit) {
+    manifest.mailpit = {
+      apiUrl: null,
+      secretPath: mailpit.browserSecretPath,
+      stateDir: mailpit.stateDir,
+      username: mailpit.username,
+      recipientDomain: EMAIL_CATCHER_RECIPIENT_DOMAIN,
+    };
+  }
   Object.assign(manifest, { imageReference, resolved, attempts, status: 'provisioning' });
-  await writeManifest(manifestPath, manifest);
+  try {
+    await writeManifest(manifestPath, manifest);
+  } catch (error) {
+    if (mailpit) await rm(mailpit.stateDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 
   const provisionStarted = Date.now();
   let provisioned;
@@ -798,18 +980,23 @@ export async function commandUp(options, env) {
       timings,
       hostPort: requestedHostPort,
       persistDbData,
+      mailpit,
     });
   } catch (error) {
     timings.provisionMs = Date.now() - provisionStarted;
-    // Do not leak a half-built network or warm containers when provisioning fails;
-    // the manifest is still on disk with status=failed for post-mortem inspection.
     Object.assign(manifest, {
       timings: { ...timings, totalMs: Date.now() - totalStarted },
       status: 'failed',
       error: sanitize(error?.message || String(error)),
     });
-    await writeManifest(manifestPath, manifest);
-    await cleanupResources(engine, names);
+    try {
+      await writeManifest(manifestPath, manifest);
+    } catch {}
+    try {
+      await cleanupResources(engine, names, { includeMailpit: Boolean(mailpit) });
+    } finally {
+      if (mailpit) await rm(mailpit.stateDir, { recursive: true, force: true }).catch(() => {});
+    }
     throw error;
   }
   timings.provisionMs = Date.now() - provisionStarted;
@@ -821,13 +1008,23 @@ export async function commandUp(options, env) {
     timings: { ...timings, totalMs: Date.now() - totalStarted },
     status: 'ready',
   });
-  await writeManifest(manifestPath, manifest);
+  if (manifest.mailpit) manifest.mailpit.apiUrl = provisioned.mailpitUrl;
+  try {
+    await writeManifest(manifestPath, manifest);
+  } catch (error) {
+    try {
+      await cleanupResources(engine, names, { includeMailpit: Boolean(mailpit) });
+    } finally {
+      if (mailpit) await rm(mailpit.stateDir, { recursive: true, force: true }).catch(() => {});
+    }
+    throw error;
+  }
   return { ...manifest, manifestPath };
 }
 
-async function cleanupResources(engine, names, { keepData = false } = {}) {
+async function cleanupResources(engine, names, { keepData = false, includeMailpit = false } = {}) {
   const removed = [];
-  for (const container of [names.upstream, names.redis, names.db]) {
+  for (const container of [...(includeMailpit && names.mailpit ? [names.mailpit] : []), names.upstream, names.redis, names.db]) {
     if (!container) continue;
     const result = runEngine(engine, ['rm', '--force', '--volumes', container], { allowFailure: true, quiet: true });
     removed.push({ container, removed: result.status === 0 });
@@ -856,7 +1053,12 @@ export async function commandDown(options, env) {
     ? fixedContainerNames(namesPrefix)
     : manifest?.names || containerNames(options.suffix || uniqueSuffix(env));
   const keepData = options['keep-data'] === true || String(env.SUB2API_KEEP_DATA || '') === '1';
-  const cleanup = await cleanupResources(engine, names, { keepData });
+  let cleanup;
+  try {
+    cleanup = await cleanupResources(engine, names, { keepData, includeMailpit: Boolean(manifest?.mailpit) });
+  } finally {
+    await removeEmailCatcherState(manifest?.mailpit?.stateDir);
+  }
   return { engine, ...cleanup, network: names.network, dataVolume: names.dataVolume, keepData, manifestPath, mode: manifest?.mode || null };
 }
 
@@ -917,6 +1119,59 @@ async function adminRequest(baseUrl, path, { method = 'GET', token, body } = {})
 
 function envelopeData(result) {
   return result.body?.data ?? null;
+}
+
+// Update only email delivery fields so unrelated admin settings remain unchanged.
+export async function configureEmailVerification(manifest, enabled, env = process.env) {
+  if (typeof enabled !== 'boolean') throw new Error('email verification state must be boolean');
+  const catcher = await loadEmailCatcher(env);
+  if (manifest?.mailpit?.apiUrl !== catcher.apiUrl) throw new Error('the supplied manifest does not match the isolated Mailpit catcher');
+  const baseUrl = loopbackHttpUrl(manifest?.upstreamUrl, 'Sub2API upstream URL');
+  const adminEmail = env.SUB2API_ADMIN_EMAIL || env.ADMIN_EMAIL;
+  const adminPassword = env.SUB2API_ADMIN_PASSWORD || env.ADMIN_PASSWORD;
+  if (!adminEmail || !adminPassword) throw new Error('Sub2API admin credentials are required to configure email verification');
+  const login = await adminRequest(baseUrl, '/api/v1/auth/login', {
+    method: 'POST',
+    body: { email: adminEmail, password: adminPassword },
+  });
+  const token = envelopeData(login)?.access_token;
+  if (login.status >= 400 || login.body?.code !== 0 || typeof token !== 'string' || token.length < 20) {
+    throw new Error('Sub2API admin login failed while configuring email verification');
+  }
+  const smtpFromEmail = `noreply@${catcher.recipientDomain}`;
+  const update = await adminRequest(baseUrl, '/api/v1/admin/settings', {
+    method: 'PUT',
+    token,
+    body: {
+      email_verify_enabled: enabled,
+      smtp_host: 'mailpit',
+      smtp_port: MAILPIT_SMTP_PORT,
+      smtp_username: catcher.username,
+      smtp_password: catcher.password,
+      smtp_from_email: smtpFromEmail,
+      smtp_from_name: 'Cshell CI',
+      smtp_use_tls: true,
+    },
+  });
+  if (update.status >= 400 || update.body?.code !== 0) {
+    throw new Error(`Sub2API admin email settings update failed (HTTP ${update.status})`);
+  }
+  const admin = await adminRequest(baseUrl, '/api/v1/admin/settings', { token });
+  const adminSettings = envelopeData(admin);
+  if (admin.status >= 400 || admin.body?.code !== 0 || adminSettings?.registration_enabled !== true ||
+      adminSettings?.email_verify_enabled !== enabled || adminSettings?.smtp_host !== 'mailpit' ||
+      adminSettings?.smtp_port !== MAILPIT_SMTP_PORT || adminSettings?.smtp_username !== catcher.username ||
+      adminSettings?.smtp_password_configured !== true || adminSettings?.smtp_from_email !== smtpFromEmail ||
+      adminSettings?.smtp_from_name !== 'Cshell CI' || adminSettings?.smtp_use_tls !== true) {
+    throw new Error('Sub2API admin email settings did not read back as configured');
+  }
+  const publicResult = await adminRequest(baseUrl, '/api/v1/settings/public');
+  const publicSettings = envelopeData(publicResult);
+  if (publicResult.status >= 400 || publicResult.body?.code !== 0 ||
+      publicSettings?.registration_enabled !== true || publicSettings?.email_verify_enabled !== enabled) {
+    throw new Error('Sub2API public email verification setting did not read back as configured');
+  }
+  return { emailVerificationEnabled: enabled, adminSettingsVerified: true, publicSettingsVerified: true };
 }
 
 export async function commandConfigure(options, env) {
