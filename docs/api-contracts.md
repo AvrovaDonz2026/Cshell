@@ -59,6 +59,8 @@ Admin role: if `user.role === 'admin'`, the independent UI redirects to upstream
 
 Trend point fields used by heatmap: `date`, `requests`, token fields, `cost`, `actual_cost`. Missing calendar days are absent from `trend` (not zero). Hourly `date` may be `YYYY-MM-DD HH:00:00`.
 
+In the Usage UI, log pagination keeps the applied date range and filters. Paging logs does not supersede an in-flight trend request, so a pending trend can finish and render independently; changing the applied range starts a new refresh of both.
+
 ## API keys
 
 | Method | Path | Notes |
@@ -81,6 +83,8 @@ Trend point fields used by heatmap: `date`, `requests`, token fields, `cost`, `a
 | POST | `/payment/public/orders/resolve` | `{ resume_token }` (public) → status (no `paid` field) |
 | POST | `/payment/orders/{id}/cancel` | user-initiated cancellation |
 | GET | `/payment/orders/{id}` | single order detail |
+
+Orders UI status filters group backend statuses: **Paid** matches `PAID` and `COMPLETED`, **Pending** matches `PENDING` and `RECHARGING`, and pagination is computed over the grouped statuses. The text search filters only rows present on the current page; it does not search other pages.
 
 ### Independently proven payment wire details
 

@@ -23,6 +23,9 @@ with tarfile.open(sys.argv[1]) as archive:
             for notice in package['notices']:
                 assert hashlib.sha256(read(prefix + notice['text'])).hexdigest() == notice['sha256']
     dist = 'app/web/dist/'
+    for name in ('ibm-plex-mono-OFL.txt', 'ibm-plex-sans-OFL.txt', 'newsreader-OFL.txt'):
+        path = dist + 'legal/fonts/' + name
+        assert path in names and archive.getmember(path).isfile() and read(path), path
     manifest = json.loads(read(dist + 'release-manifest.json'))
     expected = {dist + f['path'] for f in manifest['files']} | {dist + 'release-manifest.json'}
     actual = {n for n in names if n.startswith(dist) and archive.getmember(n).isfile()}

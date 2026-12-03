@@ -18,7 +18,27 @@
 //
 // Secrets (passwords, tokens, API keys) never reach stdout/stderr.
 
-const base = (process.env.CSHELL_BASE_URL || 'http://127.0.0.1:18080').replace(/\/+$/, '');
+const rawBase = (process.env.CSHELL_BASE_URL || 'http://127.0.0.1:18080').replace(/\/+$/, '');
+let parsedBase;
+try {
+  parsedBase = new URL(rawBase);
+} catch {
+  throw new Error('CSHELL_BASE_URL is not a valid URL');
+}
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+if (parsedBase.protocol !== 'http:' && parsedBase.protocol !== 'https:') {
+  throw new Error('CSHELL_BASE_URL must be an http(s) loopback origin');
+}
+if (!LOOPBACK.has(parsedBase.hostname)) {
+  throw new Error(`CSHELL_BASE_URL must be loopback (127.0.0.1, localhost or [::1]); got ${parsedBase.hostname}`);
+}
+if (parsedBase.username || parsedBase.password) {
+  throw new Error('CSHELL_BASE_URL must be an origin without credentials');
+}
+if (parsedBase.pathname !== '/' || parsedBase.search || parsedBase.hash) {
+  throw new Error('CSHELL_BASE_URL must be an origin without path, query or fragment');
+}
+const base = parsedBase.origin;
 const userEmail = process.env.SUB2API_TEST_EMAIL;
 const userPassword = process.env.SUB2API_TEST_PASSWORD;
 if (!userEmail || !userPassword) throw new Error('SUB2API_TEST_EMAIL and SUB2API_TEST_PASSWORD are required');
@@ -68,6 +88,7 @@ async function request(path, { method = 'GET', token, body, headers = {} } = {})
   const init = {
     method,
     headers: { accept: 'application/json', ...headers },
+    redirect: 'manual',
     signal: AbortSignal.timeout(timeoutMs),
   };
   if (token) init.headers.authorization = `Bearer ${token}`;
@@ -76,6 +97,9 @@ async function request(path, { method = 'GET', token, body, headers = {} } = {})
     init.body = JSON.stringify(body);
   }
   const response = await fetch(`${base}${path}`, init);
+  if (response.status >= 300 && response.status < 400) {
+    throw new Error(`${method} ${path} returned HTTP ${response.status}; refusing to follow a redirect that could disclose credentials`);
+  }
   const text = await response.text();
   let parsed;
   try {

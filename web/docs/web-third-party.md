@@ -32,7 +32,7 @@ Cshell bundles the following unmodified WOFF2 subsets from pinned Fontsource arc
 | IBM Plex Mono | [`@fontsource/ibm-plex-mono@5.3.0`](https://www.npmjs.com/package/@fontsource/ibm-plex-mono/v/5.3.0) | Latin and Cyrillic upright 400 and 500 | [`ibm-plex-mono-OFL.txt`](../public/legal/fonts/ibm-plex-mono-OFL.txt) |
 | Newsreader | [`@fontsource-variable/newsreader@5.3.0`](https://www.npmjs.com/package/@fontsource-variable/newsreader/v/5.3.0) | Latin upright variable weight | [`newsreader-OFL.txt`](../public/legal/fonts/newsreader-OFL.txt) |
 
-Fonts load from the Cshell origin. Chinese text uses local script-appropriate sans and serif fallbacks; Russian headings use a local Cyrillic serif.
+The web artifact gate and the exported image gate both require all three OFL files above to exist as non-empty regular files under `web/dist/legal/fonts/`; a missing, empty, or non-regular file fails the release. Fonts load from the Cshell origin. Chinese text uses local script-appropriate sans and serif fallbacks; Russian headings use a local Cyrillic serif.
 
 ## Brand asset
 

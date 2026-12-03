@@ -16,6 +16,7 @@ CI 对每组 API 契约同时跑两个后端版本，两组都通过才算通过
 - `fail-fast: false`：一组失败不掩盖另一组结论。
 - 聚合门槛 `ci-required` 使用 `if: always()`，任一依赖 job 结果不是 `success`（含 `failure`、`cancelled`、`skipped`）即失败。分支保护应把 `ci-required` 配为必需检查；工作流本身不修改分支保护设置。
 - 触发：`push` 到 `main`、`pull_request`、每日 `schedule`（`17 4 * * *`）与 `workflow_dispatch`。工作流只有 `permissions: contents: read`，无 `continue-on-error`。
+- 并发：同 workflow、event 与 ref 共用并发组并启用 `cancel-in-progress`，只有同一组内的新运行会取代旧运行。因此 `main` 的 push 不会取消定时 `schedule` 运行，重复的同事件运行仍可相互取代。
 
 ### 已实测的网络与镜像事实
 
@@ -120,7 +121,7 @@ ENV NODE_OPTIONS=${CSHELL_BUILD_NODE_OPTIONS}
 
 ## 真实协议检查（`scripts/sub2api-integration.mjs`）
 
-所有请求经真实 Cshell 同源代理 `/api/v1/*` 打到真实后端。断言同时看 HTTP 状态与业务 envelope：
+所有请求经真实 Cshell 同源代理 `/api/v1/*` 打到真实后端。`CSHELL_BASE_URL` 必须是 HTTP(S) loopback origin：主机只允许 `127.0.0.1`、`localhost` 或 `[::1]`，且不得带凭据、路径、查询或片段。请求不跟随重定向，任何 3xx 响应直接判失败。断言同时看 HTTP 状态与业务 envelope：
 
 - 未认证访问 `/api/v1/user/profile` 与 `/api/v1/admin/users` 返回 401/403。
 - 管理员登录并可读 `/api/v1/admin/users`（提供 admin 凭证时）。

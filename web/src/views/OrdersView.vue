@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { cancelOrder, fetchMyOrders } from '@/api/billing'
-import type { PaymentOrder } from '@/api/types'
+import type { Paginated, PaymentOrder } from '@/api/types'
 import DataTable from '@/components/DataTable.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import FilterToolbar from '@/components/FilterToolbar.vue'
@@ -26,6 +26,14 @@ const STATUS_FILTERS = [
 ] as const
 type StatusFilter = (typeof STATUS_FILTERS)[number]
 
+const ORDER_PAGE_SIZE = 20
+
+interface OrderStatusStream {
+  status: string
+  total: number
+  pageCache: Map<number, Paginated<PaymentOrder>>
+}
+
 const orders = ref<PaymentOrder[]>([])
 const page = ref(1)
 const pages = ref(1)
@@ -35,6 +43,9 @@ const error = ref('')
 const cancellingId = ref<number | null>(null)
 const statusFilter = ref<StatusFilter>('all')
 const search = ref('')
+
+let loadGen = 0
+let ordersController: AbortController | null = null
 
 const statusLabel: Record<NormalizedOrderStatus, string> = {
   paid: 'orders.statusPaid',
@@ -132,20 +143,253 @@ const filterOptions = computed(() =>
   })),
 )
 
+async function loadOrderStatusStream(
+  status: string,
+  signal: AbortSignal,
+): Promise<OrderStatusStream> {
+  const firstPage = await fetchMyOrders(1, ORDER_PAGE_SIZE, { status, signal })
+  return {
+    status,
+    total: firstPage.total,
+    pageCache: new Map([[1, firstPage]]),
+  }
+}
+
+async function getStreamPage(
+  stream: OrderStatusStream,
+  pageNumber: number,
+  signal: AbortSignal,
+): Promise<Paginated<PaymentOrder>> {
+  let pageData = stream.pageCache.get(pageNumber)
+  if (!pageData) {
+    pageData = await fetchMyOrders(pageNumber, ORDER_PAGE_SIZE, {
+      status: stream.status,
+      signal,
+    })
+    stream.pageCache.set(pageNumber, pageData)
+  }
+  return pageData
+}
+
+async function getStreamItem(
+  stream: OrderStatusStream,
+  index: number,
+  signal: AbortSignal,
+): Promise<PaymentOrder> {
+  const pageNumber = Math.floor(index / ORDER_PAGE_SIZE) + 1
+  const pageData = await getStreamPage(stream, pageNumber, signal)
+  const order = pageData.items[index % ORDER_PAGE_SIZE]
+  if (!order) throw new Error('Order status page is incomplete')
+  return order
+}
+
+function createdAt(order: PaymentOrder): number {
+  const timestamp = Date.parse(order.created_at ?? '')
+  return Number.isNaN(timestamp) ? Number.NEGATIVE_INFINITY : timestamp
+}
+
+/** Finds the split of the newest `count` records without fetching a prefix. */
+async function partitionStreams(
+  first: OrderStatusStream,
+  second: OrderStatusStream,
+  count: number,
+  signal: AbortSignal,
+): Promise<[number, number]> {
+  const total = first.total + second.total
+  if (count === 0) return [0, 0]
+  if (count === total) return [first.total, second.total]
+
+  let low = Math.max(0, count - second.total)
+  let high = Math.min(count, first.total)
+  while (low <= high) {
+    const firstCount = Math.floor((low + high) / 2)
+    const secondCount = count - firstCount
+    const [firstPrevious, secondNext] = await Promise.all([
+      firstCount > 0
+        ? getStreamItem(first, firstCount - 1, signal)
+        : Promise.resolve(undefined),
+      secondCount < second.total
+        ? getStreamItem(second, secondCount, signal)
+        : Promise.resolve(undefined),
+    ])
+
+    // A newer second-stream item belongs before the last included first item.
+    if (
+      firstPrevious &&
+      secondNext &&
+      createdAt(secondNext) > createdAt(firstPrevious)
+    ) {
+      high = firstCount - 1
+      continue
+    }
+
+    const [firstNext, secondPrevious] = await Promise.all([
+      firstCount < first.total
+        ? getStreamItem(first, firstCount, signal)
+        : Promise.resolve(undefined),
+      secondCount > 0
+        ? getStreamItem(second, secondCount - 1, signal)
+        : Promise.resolve(undefined),
+    ])
+
+    // Equal timestamps favor the first stream, without an ID tie-break.
+    if (
+      firstNext &&
+      secondPrevious &&
+      createdAt(firstNext) >= createdAt(secondPrevious)
+    ) {
+      low = firstCount + 1
+      continue
+    }
+    return [firstCount, secondCount]
+  }
+  throw new Error('Could not locate order page boundary')
+}
+
+async function getStreamRange(
+  stream: OrderStatusStream,
+  start: number,
+  end: number,
+  signal: AbortSignal,
+): Promise<PaymentOrder[]> {
+  const items: PaymentOrder[] = []
+  for (let index = start; index < end; ) {
+    const pageNumber = Math.floor(index / ORDER_PAGE_SIZE) + 1
+    const pageData = await getStreamPage(stream, pageNumber, signal)
+    const offset = index % ORDER_PAGE_SIZE
+    const count = Math.min(end - index, pageData.items.length - offset)
+    if (count <= 0) throw new Error('Order status page is incomplete')
+    items.push(...pageData.items.slice(offset, offset + count))
+    index += count
+  }
+  return items
+}
+
+function mergeOrderRanges(
+  first: PaymentOrder[],
+  second: PaymentOrder[],
+  limit: number,
+): PaymentOrder[] {
+  const merged: PaymentOrder[] = []
+  let firstIndex = 0
+  let secondIndex = 0
+  while (
+    merged.length < limit &&
+    (firstIndex < first.length || secondIndex < second.length)
+  ) {
+    const firstOrder = first[firstIndex]
+    const secondOrder = second[secondIndex]
+    if (
+      secondOrder === undefined ||
+      (firstOrder !== undefined && createdAt(firstOrder) >= createdAt(secondOrder))
+    ) {
+      merged.push(firstOrder!)
+      firstIndex += 1
+    } else {
+      merged.push(secondOrder)
+      secondIndex += 1
+    }
+  }
+  return merged
+}
+
+async function fetchGroupedOrderPage(
+  firstStatus: string,
+  secondStatus: string,
+  requestedPage: number,
+  signal: AbortSignal,
+): Promise<Paginated<PaymentOrder>> {
+  const [first, second] = await Promise.all([
+    loadOrderStatusStream(firstStatus, signal),
+    loadOrderStatusStream(secondStatus, signal),
+  ])
+  const total = first.total + second.total
+  const pages = Math.max(1, Math.ceil(total / ORDER_PAGE_SIZE))
+  const page = Math.min(Math.max(1, requestedPage), pages)
+  const start = (page - 1) * ORDER_PAGE_SIZE
+  const end = Math.min(start + ORDER_PAGE_SIZE, total)
+
+  if (total === 0) {
+    return { items: [], total, page: 1, page_size: ORDER_PAGE_SIZE, pages }
+  }
+
+  if (page === 1) {
+    const firstPage = first.pageCache.get(1)!
+    const secondPage = second.pageCache.get(1)!
+    return {
+      items: mergeOrderRanges(firstPage.items, secondPage.items, end - start),
+      total,
+      page,
+      page_size: ORDER_PAGE_SIZE,
+      pages,
+    }
+  }
+
+  const [firstStart, secondStart] = await partitionStreams(first, second, start, signal)
+  const [firstItems, secondItems] = await Promise.all([
+    getStreamRange(
+      first,
+      firstStart,
+      Math.min(firstStart + ORDER_PAGE_SIZE, first.total),
+      signal,
+    ),
+    getStreamRange(
+      second,
+      secondStart,
+      Math.min(secondStart + ORDER_PAGE_SIZE, second.total),
+      signal,
+    ),
+  ])
+  return {
+    items: mergeOrderRanges(firstItems, secondItems, end - start),
+    total,
+    page,
+    page_size: ORDER_PAGE_SIZE,
+    pages,
+  }
+}
+
+/** The filter-specific entry point; all and single statuses stay one request. */
+async function fetchOrdersForFilter(
+  filter: StatusFilter,
+  nextPage: number,
+  signal: AbortSignal,
+): Promise<Paginated<PaymentOrder>> {
+  if (filter === 'all') return fetchMyOrders(nextPage, ORDER_PAGE_SIZE, { signal })
+  if (filter === 'paid') {
+    return fetchGroupedOrderPage('PAID', 'COMPLETED', nextPage, signal)
+  }
+  if (filter === 'pending') {
+    return fetchGroupedOrderPage('PENDING', 'RECHARGING', nextPage, signal)
+  }
+  return fetchMyOrders(nextPage, ORDER_PAGE_SIZE, {
+    status: filter.toUpperCase(),
+    signal,
+  })
+}
+
 async function load(nextPage = page.value): Promise<void> {
+  const requestGen = ++loadGen
+  ordersController?.abort()
+  const controller = new AbortController()
+  ordersController = controller
   loading.value = true
   error.value = ''
   try {
-    const status = statusFilter.value === 'all' ? undefined : statusFilter.value
-    const data = await fetchMyOrders(nextPage, 20, status ? { status } : {})
+    const data = await fetchOrdersForFilter(statusFilter.value, nextPage, controller.signal)
+    if (requestGen !== loadGen) return
     orders.value = data.items || []
     page.value = data.page || nextPage
     pages.value = Math.max(1, data.pages || 1)
     total.value = typeof data.total === 'number' ? data.total : orders.value.length
   } catch (err) {
+    if (requestGen !== loadGen || controller.signal.aborted) return
     error.value = apiErrorMessage(t, err)
   } finally {
-    loading.value = false
+    if (requestGen === loadGen) {
+      loading.value = false
+      if (ordersController === controller) ordersController = null
+    }
   }
 }
 
@@ -170,6 +414,12 @@ watch(statusFilter, () => {
 
 onMounted(() => {
   void load(1)
+})
+
+onBeforeUnmount(() => {
+  loadGen += 1
+  ordersController?.abort()
+  ordersController = null
 })
 </script>
 
