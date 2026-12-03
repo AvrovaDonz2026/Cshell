@@ -107,7 +107,7 @@ function issueUnlinkConfirmation(chatId, session) {
     if (pending?.nonce === nonce) unlinkConfirmations.delete(chatId);
   }, unlinkConfirmTtlMs);
   timer.unref?.();
-  unlinkConfirmations.set(chatId, { nonce, timer, userId: session.id, expiresAt: session.expires_at });
+  unlinkConfirmations.set(chatId, { nonce, timer, userId: session.id, bindingId: session.binding_id });
   return nonce;
 }
 
@@ -272,7 +272,7 @@ async function handleCallbackQuery(query) {
   if (!pending) return send(chatId, t.staleConfirmation);
   // The prompt is bound to the session that existed when it was shown. If the chat was rebound
   // (or the session was replaced) while this callback was in flight, the conditional unbind fails.
-  const ok = await core.unbindChat(chatId, pending.userId, undefined, pending.expiresAt);
+  const ok = await core.unbindChat(chatId, pending.userId, undefined, pending.bindingId);
   return send(chatId, ok ? t.unlinked : t.staleConfirmation);
 }
 

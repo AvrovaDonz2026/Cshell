@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const SESSION_TTL_SECONDS = 72 * 60 * 60;
@@ -94,6 +94,13 @@ export function createCore({ redis, encryptionKey, codeTtl = 600, sessionTtl = S
     return JSON.parse(Buffer.concat([decipher.update(packed.subarray(28)), decipher.final()]).toString());
   };
 
+  const decryptSession = encrypted => {
+    const session = decrypt(encrypted);
+    // Older bindings and pending codes have no ID. Their randomized ciphertext identifies them until rotation persists it.
+    session.binding_id ??= `legacy:${digest(encrypted)}`;
+    return session;
+  };
+
   const codeKey = code => `${keyPrefix}code:${digest(code)}`;
   const codeUserKey = code => `${keyPrefix}code-user:${digest(code)}`;
   const codeChatKey = code => `${keyPrefix}code-chat:${digest(code)}`;
@@ -113,7 +120,7 @@ export function createCore({ redis, encryptionKey, codeTtl = 600, sessionTtl = S
       throw new Error('invalid user session');
     }
     const expiresAt = now() + sessionTtl * 1000;
-    const encrypted = encrypt({ ...session, email: session.email.trim().toLowerCase(), telegram_chat_id: telegramChatId, expires_at: expiresAt });
+    const encrypted = encrypt({ ...session, email: session.email.trim().toLowerCase(), telegram_chat_id: telegramChatId, expires_at: expiresAt, binding_id: randomUUID() });
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
@@ -150,7 +157,7 @@ export function createCore({ redis, encryptionKey, codeTtl = 600, sessionTtl = S
   async function getSessionForUser(id) {
     const encrypted = await redis.get(sessionKey(id));
     if (!encrypted) return null;
-    const session = decrypt(encrypted);
+    const session = decryptSession(encrypted);
     if (!Number.isSafeInteger(session.expires_at) || session.expires_at <= now()) {
       await redis.eval(EXPIRE_SESSION, 2, sessionKey(id), userChatKey(id), encrypted, `${keyPrefix}chat-user:`, String(id));
       return null;
@@ -171,24 +178,24 @@ export function createCore({ redis, encryptionKey, codeTtl = 600, sessionTtl = S
     const key = sessionKey(String(id));
     const original = await redis.get(key);
     if (!original) return false;
-    const current = decrypt(original);
+    const current = decryptSession(original);
     if (!Number.isSafeInteger(current.expires_at) || current.expires_at <= now()) return false;
     if (typeof tokens.access_token !== 'string' || !tokens.access_token || typeof tokens.refresh_token !== 'string' || !tokens.refresh_token) return false;
-    const encrypted = encrypt({ ...current, ...tokens, expires_at: current.expires_at });
+    const encrypted = encrypt({ ...current, ...tokens, expires_at: current.expires_at, binding_id: current.binding_id });
     return Number(await redis.eval(UPDATE_SESSION, 1, key, original, encrypted, String(current.expires_at))) === 1;
   }
 
-  async function unbindChat(chatId, expectedUserId, expectedRefreshToken, expectedExpiresAt) {
+  async function unbindChat(chatId, expectedUserId, expectedRefreshToken, expectedBindingId) {
     const chat = String(chatId);
     if (!isTelegramChatId(chat)) return false;
     let expectedEncrypted = '';
-    if (expectedRefreshToken !== undefined || expectedExpiresAt !== undefined) {
+    if (expectedRefreshToken !== undefined || expectedBindingId !== undefined) {
       if (expectedUserId == null) return false;
       expectedEncrypted = await redis.get(sessionKey(String(expectedUserId)));
       if (!expectedEncrypted) return false;
-      const current = decrypt(expectedEncrypted);
+      const current = decryptSession(expectedEncrypted);
       if (expectedRefreshToken !== undefined && current.refresh_token !== expectedRefreshToken) return false;
-      if (expectedExpiresAt !== undefined && current.expires_at !== expectedExpiresAt) return false;
+      if (expectedBindingId !== undefined && current.binding_id !== expectedBindingId) return false;
     }
     return Number(await redis.eval(
       UNBIND_CHAT, 1, chatUserKey(chat), expectedUserId == null ? '' : String(expectedUserId),
