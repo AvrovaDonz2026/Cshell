@@ -6,6 +6,14 @@ import UsageView from '@/views/UsageView.vue'
 import en from '@/i18n/locales/en'
 import { fetchUsageLogs } from '@/api/usage'
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise
+  })
+  return { promise, resolve }
+}
+
 describe('fetchUsageLogs', () => {
   beforeEach(() => {
     vi.stubGlobal(
@@ -279,5 +287,97 @@ describe('UsageView logs + models', () => {
     const start = (dateInputs[0].element as HTMLInputElement).value
     const end = (dateInputs[1].element as HTMLInputElement).value
     expect(start).toBe(end)
+  })
+
+  it('keeps a pending trend active while showing the newest requested log page', async () => {
+    const trendRequest = deferred<{
+      ok: boolean
+      status: number
+      text: () => Promise<string>
+    }>()
+    let trendSignal: AbortSignal | undefined
+    const logPages: number[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+        const requestUrl = new URL(String(url), 'http://localhost')
+        if (requestUrl.pathname.includes('/usage/dashboard/trend')) {
+          trendSignal = init?.signal as AbortSignal | undefined
+          return trendRequest.promise
+        }
+        const page = Number(requestUrl.searchParams.get('page'))
+        logPages.push(page)
+        const data = {
+          items: [
+            {
+              id: page,
+              model: `log-page-${page}`,
+              created_at: '2026-11-20T23:59:59Z',
+            },
+          ],
+          total: 40,
+          page,
+          page_size: 20,
+          pages: 2,
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ code: 0, message: 'ok', data }),
+        })
+      }),
+    )
+
+    const wrapper = mountUsage()
+    await flushPromises()
+    expect(logPages).toEqual([1])
+    expect(trendSignal).toBeDefined()
+    expect(trendSignal?.aborted).toBe(false)
+    expect(
+      wrapper
+        .get('section[aria-labelledby="usage-logs-title"] table.table')
+        .text(),
+    ).toContain('log-page-1')
+
+    const next = wrapper
+      .findAll('button')
+      .find((button) => button.text() === en.common.next)
+    expect(next).toBeTruthy()
+    await next!.trigger('click')
+    await flushPromises()
+
+    expect(logPages).toEqual([1, 2])
+    expect(trendSignal?.aborted).toBe(false)
+    expect(
+      wrapper
+        .get('section[aria-labelledby="usage-logs-title"] table.table')
+        .text(),
+    ).toContain('log-page-2')
+    expect(
+      wrapper.get('section[aria-labelledby="usage-calendar-title"]').text(),
+    ).toContain(en.common.loading)
+
+    trendRequest.resolve({
+      ok: true,
+      status: 200,
+      text: async () =>
+        JSON.stringify({
+          code: 0,
+          message: 'ok',
+          data: {
+            trend: [{ date: '2026-11-10', requests: 1 }],
+            models: [],
+            start_date: '2026-11-01',
+            end_date: '2026-11-21',
+            granularity: 'day',
+          },
+        }),
+    })
+    await flushPromises()
+    expect(
+      wrapper
+        .get('section[aria-labelledby="usage-calendar-title"] .usage-chart')
+        .exists(),
+    ).toBe(true)
   })
 })

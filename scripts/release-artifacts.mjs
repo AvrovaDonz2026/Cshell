@@ -27,6 +27,11 @@ for (const pkg of inventory.packages) {
   for (const notice of pkg.notices) if (sha(fs.readFileSync(path.join(dist, 'legal/npm', notice.text))) !== notice.sha256) fail(`Corrupt notice ${pkg.name}`)
 }
 for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'web-third-party.md', 'npm/THIRD_PARTY_NOTICES.txt']) if (!fs.existsSync(path.join(dist, 'legal', name))) fail(`Missing notice ${name}`)
+for (const name of ['ibm-plex-mono-OFL.txt', 'ibm-plex-sans-OFL.txt', 'newsreader-OFL.txt']) {
+  const license = path.join(dist, 'legal/fonts', name)
+  const entry = fs.lstatSync(license, { throwIfNoEntry: false })
+  if (!entry?.isFile() || !entry.size) fail(`Missing font license legal/fonts/${name}`)
+}
 const files = []
 function walk(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

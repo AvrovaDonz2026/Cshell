@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { fetchUsageLogs, fetchUsageTrend } from '@/api/usage'
 import type { TrendResponse, UsageLog } from '@/api/types'
@@ -70,12 +70,12 @@ const logsLoading = ref(false)
 const logsError = ref('')
 
 /**
- * Monotonic request generation. Every load cycle increments `loadGen`,
- * captures the value, and only applies its result while the captured
- * generation is still the latest — so out-of-order or stale responses from
- * older filters can never overwrite newer data.
+ * Full refresh generation: trend requests remain valid while logs paginate,
+ * but a new range refresh supersedes both request streams.
  */
 let loadGen = 0
+/** Log pagination has separate validity so it cannot stale a pending trend. */
+let logsGen = 0
 let trendController: AbortController | null = null
 let logsController: AbortController | null = null
 
@@ -161,6 +161,7 @@ function abortLogs(): void {
  */
 function startCycle(): number {
   loadGen += 1
+  logsGen += 1
   abortTrend()
   abortLogs()
   return loadGen
@@ -206,6 +207,8 @@ async function loadTrend(gen: number): Promise<void> {
 
 async function loadLogs(gen: number, nextPage = logsPage.value): Promise<void> {
   if (!appliedStart.value || !appliedEnd.value) return
+  const requestGen = ++logsGen
+  abortLogs()
   const controller = new AbortController()
   logsController = controller
   logsLoading.value = true
@@ -219,16 +222,16 @@ async function loadLogs(gen: number, nextPage = logsPage.value): Promise<void> {
       timezone,
       signal: controller.signal,
     })
-    if (gen !== loadGen) return
+    if (gen !== loadGen || requestGen !== logsGen) return
     logs.value = data.items || []
     logsPage.value = data.page || nextPage
     logsPages.value = Math.max(1, data.pages || 1)
   } catch (err) {
-    if (isAbortError(err) || gen !== loadGen) return
+    if (isAbortError(err) || gen !== loadGen || requestGen !== logsGen) return
     logs.value = []
     logsError.value = apiErrorMessage(t, err)
   } finally {
-    if (gen === loadGen) {
+    if (gen === loadGen && requestGen === logsGen) {
       logsLoading.value = false
       if (logsController === controller) logsController = null
     }
@@ -240,10 +243,9 @@ async function refreshAll(): Promise<void> {
   await Promise.all([loadTrend(gen), loadLogs(gen, 1)])
 }
 
-/** Logs pagination keeps the applied dates and starts a fresh cycle. */
+/** Logs pagination owns only its request; full refresh still supersedes it. */
 async function goToLogsPage(nextPage: number): Promise<void> {
-  const gen = startCycle()
-  await loadLogs(gen, nextPage)
+  await loadLogs(loadGen, nextPage)
 }
 
 /** Validate the draft range, then copy it into the applied filters and load. */
@@ -321,6 +323,13 @@ const trendSeries = computed(() =>
 onMounted(() => {
   resetToScaleDefault(scale.value)
   void refreshAll()
+})
+
+onBeforeUnmount(() => {
+  loadGen += 1
+  logsGen += 1
+  abortTrend()
+  abortLogs()
 })
 </script>
 
