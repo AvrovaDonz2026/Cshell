@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { createCore } from '../src/core.js';
@@ -253,16 +253,36 @@ test('token rotations use atomic compare-and-set and reject wrong vault keys', a
 });
 
 test('conditional unbind rejects a replaced session but accepts token rotation', async () => {
+  const now = Date.now();
   await withCore(async ({ core }) => {
     const first = await core.issue(user(42), '77');
     const firstBound = await core.consume(first.code, '77');
-    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.expires_at), true);
+    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.binding_id), true);
     const replacement = await core.issue(user(42), '77');
     const replacementBound = await core.consume(replacement.code, '77');
-    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.expires_at), false, 'a stale prompt must not delete a replacement session');
-    assert.equal((await core.getSessionForChat('77')).id, 42);
+    assert.equal(replacementBound.expires_at, firstBound.expires_at);
+    assert.equal(await core.unbindChat('77', 42, undefined, firstBound.binding_id), false, 'a stale prompt must not delete a replacement session');
+    assert.equal((await core.getSessionForChat('77')).binding_id, replacementBound.binding_id);
     assert.equal(await core.updateTokens(42, { access_token: 'rotated-access', refresh_token: 'rotated-refresh' }), true);
-    assert.equal(await core.unbindChat('77', 42, undefined, replacementBound.expires_at), true, 'token rotation must not defeat the conditional unbind');
+    assert.equal(await core.unbindChat('77', 42, undefined, replacementBound.binding_id), true, 'token rotation must not defeat the conditional unbind');
+    assert.equal(await core.getSessionForChat('77'), null);
+  }, { now: () => now });
+});
+
+test('a pending code issued before binding IDs still supports conditional unlink after rotation', async () => {
+  await withCore(async ({ redis, core, keyPrefix }) => {
+    const { code } = await core.issue(user(42), '77');
+    const [codeKey] = await redis.keys(`${keyPrefix}code:*`);
+    const legacy = { ...user(42), telegram_chat_id: '77', expires_at: Date.now() + 3600_000 };
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', encryptionKey, iv);
+    const ciphertext = Buffer.concat([cipher.update(JSON.stringify(legacy)), cipher.final()]);
+    await redis.set(codeKey, Buffer.concat([iv, cipher.getAuthTag(), ciphertext]).toString('base64url'), 'KEEPTTL');
+
+    const bound = await core.consume(code, '77');
+    assert.ok(bound.binding_id);
+    assert.equal(await core.updateTokens(42, { access_token: 'rotated', refresh_token: 'rotated-refresh', binding_id: 'untrusted' }), true);
+    assert.equal(await core.unbindChat('77', 42, undefined, bound.binding_id), true);
     assert.equal(await core.getSessionForChat('77'), null);
   });
 });
@@ -791,12 +811,12 @@ test('a stale conditional confirm leaves a replacement session and points to /me
     await bot.handleUpdate(callbackUpdate('921', 'ul:921'));
     const oldConfirm = callbackData(sends.at(-1), 'cf:');
     assert.equal(await core.unbindChat('921'), true);
-    const issued = await core.issue(user(1005), '921');
-    assert.equal((await core.consume(issued.code, '921')).id, 1005);
+    const issued = await core.issue(user(1004), '921');
+    assert.equal((await core.consume(issued.code, '921')).id, 1004);
 
     await bot.handleUpdate(callbackUpdate('921', oldConfirm));
     assert.equal(sends.at(-1).text, 'This confirmation expired. Open /menu to start a new unlink request.');
-    assert.equal((await core.getSessionForChat('921')).id, 1005, 'a conditional unbind failure must not delete the replacement session');
+    assert.equal((await core.getSessionForChat('921')).id, 1004, 'a conditional unbind failure must not delete the replacement session');
   });
 });
 
