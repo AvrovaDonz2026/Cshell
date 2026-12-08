@@ -27,6 +27,19 @@ export interface AuthPayload {
   user: User
 }
 
+/**
+ * `/auth/refresh` returns tokens and expiry only — no `user` (pinned backend
+ * `RefreshTokenResponse`). Declared without `user` so accidental user-shaped
+ * data cannot silently become a second identity; the store preserves the
+ * authenticated user across refreshes.
+ */
+export interface RefreshTokenPayload {
+  access_token: string
+  refresh_token: string
+  expires_in: number
+  token_type?: string
+}
+
 export interface PublicSettings {
   site_name?: string
   site_logo?: string

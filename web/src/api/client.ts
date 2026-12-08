@@ -1,31 +1,47 @@
-import type { ApiEnvelope, AuthPayload } from './types'
+import type { ApiEnvelope, RefreshTokenPayload } from './types'
 import { ApiError, NetworkError } from './types'
 
 const API_PREFIX = '/api/v1'
 
 export type TokenReader = () => string | null
+export type SessionReader = () => string | null
 export type RefreshOutcome =
   | { status: 'refreshed'; accessToken: string }
   | { status: 'transient' }
   | { status: 'definitive' }
   | { status: 'none' }
-export type RefreshHandler = () => Promise<RefreshOutcome | string | null>
+export type RefreshHandler = (expectedSessionId: string | null) => Promise<RefreshOutcome | string | null>
 export type SessionClearer = () => void
 
 let getAccessToken: TokenReader = () =>
   typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null
+let getSessionId: SessionReader = () =>
+  typeof localStorage !== 'undefined' ? localStorage.getItem('auth_session_id') : null
+let getRequestSessionId: SessionReader = () =>
+  typeof localStorage !== 'undefined' ? localStorage.getItem('auth_session_id') : null
 
 let refreshSession: RefreshHandler = async () => null
 let clearSession: SessionClearer = () => undefined
 
-let refreshInFlight: Promise<RefreshOutcome> | null = null
+interface RefreshInFlight {
+  sessionId: string | null
+  promise: Promise<RefreshOutcome>
+}
+
+let refreshInFlight: RefreshInFlight | null = null
 
 export function configureApiClient(options: {
   getAccessToken: TokenReader
+  getSessionId: SessionReader
+  // Optional: identity of the in-process caller whose request is starting
+  // (defaults to the persisted owner for non-store clients and tests).
+  getRequestSessionId?: SessionReader
   refreshSession: RefreshHandler
   clearSession: SessionClearer
 }): void {
   getAccessToken = options.getAccessToken
+  getSessionId = options.getSessionId
+  getRequestSessionId = options.getRequestSessionId ?? options.getSessionId
   refreshSession = options.refreshSession
   clearSession = options.clearSession
 }
@@ -91,27 +107,38 @@ export function isDefinitiveRefreshError(err: unknown): boolean {
   return reason !== undefined && DEFINITIVE_REFRESH_REASONS[reason] === true
 }
 
-async function tryRefresh(): Promise<RefreshOutcome> {
-  if (!refreshInFlight) {
-    refreshInFlight = (async (): Promise<RefreshOutcome> => {
+/**
+ * Identity-verified single-flight refresh for one logical session. A
+ * definitive failure only clears storage when the persisted owner is still
+ * the session that began the refresh: a replacement session that lands
+ * meanwhile (logout/login in another tab) is never wiped by old state.
+ */
+async function tryRefresh(expectedSessionId: string | null): Promise<RefreshOutcome> {
+  if (!refreshInFlight || refreshInFlight.sessionId !== expectedSessionId) {
+    const sessionId = expectedSessionId
+    const promise = (async (): Promise<RefreshOutcome> => {
       try {
-        const result = await refreshSession()
+        const result = await refreshSession(sessionId)
         if (result && typeof result === 'object') return result
         return result
           ? { status: 'refreshed', accessToken: result }
           : { status: 'transient' }
       } catch (err) {
-        if (isDefinitiveRefreshError(err)) {
+        if (isDefinitiveRefreshError(err) && getSessionId() === sessionId) {
           clearSession()
           return { status: 'definitive' }
         }
         return { status: 'transient' }
       }
-    })().finally(() => {
-      refreshInFlight = null
+    })()
+    refreshInFlight = { sessionId, promise }
+    void promise.finally(() => {
+      if (refreshInFlight && refreshInFlight.promise === promise) {
+        refreshInFlight = null
+      }
     })
   }
-  return refreshInFlight
+  return refreshInFlight.promise
 }
 
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
@@ -120,11 +147,34 @@ export interface RequestOptions extends Omit<RequestInit, 'body'> {
   skipRefresh?: boolean
 }
 
+/** Auth snapshot taken once per public request; a retry reuses it verbatim
+ * so a session switch between reads can never recapture a newer identity. */
+interface RequestIdentity {
+  sessionId: string | null
+  accessToken: string | null
+}
+
+function captureRequestIdentity(): RequestIdentity {
+  return { sessionId: getRequestSessionId() ?? null, accessToken: getAccessToken() }
+}
+
+/** Strict identity comparison including null → new transitions: the
+ * persisted owner is the authority, not local refs that may lag the storage
+ * event. */
+function identityChanged(expected: string | null): boolean {
+  return (getSessionId() ?? null) !== (expected ?? null)
+}
+
 async function requestJson(
   url: string,
   options: RequestOptions = {},
+  providedIdentity?: RequestIdentity,
 ): Promise<unknown> {
   const { body, auth = true, skipRefresh = false, headers, ...init } = options
+  const identity = auth
+    ? (providedIdentity ?? captureRequestIdentity())
+    : undefined
+  const startedSessionId = identity?.sessionId ?? null
 
   const requestHeaders = new Headers(headers)
   if (!requestHeaders.has('Accept')) {
@@ -133,13 +183,22 @@ async function requestJson(
   if (body !== undefined && !requestHeaders.has('Content-Type')) {
     requestHeaders.set('Content-Type', 'application/json')
   }
-  if (auth) {
-    const token = getAccessToken()
+  if (identity) {
+    // The Bearer comes from the captured snapshot: a stale view's request
+    // must not start with a newer session's token.
+    const token = identity.accessToken
     if (token) requestHeaders.set('Authorization', `Bearer ${token}`)
   }
 
   // Serialize before the transport boundary so local stringify bugs are not reported as network failures.
   const serializedBody = body === undefined ? undefined : JSON.stringify(body)
+  // Immediately before the transport call, outside the try: if the persisted
+  // owner moved on since this request was captured (a same-tab or cross-tab
+  // relogin whose storage event has not fired here yet), the request must
+  // not go out at all — its Bearer is the old session's.
+  if (identity && identityChanged(startedSessionId)) {
+    throw new ApiError('Unauthorized', 401, 401)
+  }
   let response: Response
   try {
     response = await fetch(url, {
@@ -152,10 +211,28 @@ async function requestJson(
     throw new NetworkError()
   }
 
+  if (identity && identityChanged(startedSessionId)) {
+    throw new ApiError('Unauthorized', 401, 401)
+  }
+
   if (response.status === 401 && auth && !skipRefresh) {
-    const outcome = await tryRefresh()
+    // The store re-verifies the persisted owner at refresh entry, so a
+    // duplicated client-side pre-refresh check here would only race it.
+    const outcome = await tryRefresh(startedSessionId)
     if (outcome.status === 'refreshed') {
-      return requestJson(url, { ...options, skipRefresh: true })
+      // Replay only with the originally bound identity and the verified
+      // same-session token from the refresh outcome; the retry cannot
+      // recapture a session that landed meanwhile.
+      if (identity && identityChanged(startedSessionId)) {
+        throw new ApiError('Unauthorized', 401, 401)
+      }
+      return requestJson(
+        url,
+        { ...options, skipRefresh: true },
+        identity
+          ? { sessionId: startedSessionId, accessToken: outcome.accessToken || identity.accessToken }
+          : undefined,
+      )
     }
     // Transient failures and "no session" must not clear the stored session:
     // the next request retries the refresh. Definitive rejections already
@@ -164,6 +241,12 @@ async function requestJson(
   }
 
   const payload = await parseJson(response)
+
+  // A success may still be stale: drop it (as an error) if the store now
+  // belongs to another logical session.
+  if (identity && identityChanged(startedSessionId)) {
+    throw new ApiError('Unauthorized', 401, 401)
+  }
 
   if (!response.ok) {
     const record =
@@ -201,8 +284,8 @@ export async function rootApiRequest<T>(
   return (await requestJson(path, options)) as T
 }
 
-export async function refreshTokens(refreshToken: string): Promise<AuthPayload> {
-  return apiRequest<AuthPayload>('/auth/refresh', {
+export async function refreshTokens(refreshToken: string): Promise<RefreshTokenPayload> {
+  return apiRequest<RefreshTokenPayload>('/auth/refresh', {
     method: 'POST',
     body: { refresh_token: refreshToken },
     auth: false,

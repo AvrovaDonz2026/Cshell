@@ -13,6 +13,15 @@ import { useAuthStore } from '@/stores/auth'
 
 const { t } = useI18n()
 const auth = useAuthStore()
+// Logical session this view instance is serving: async responses are only
+// committed when the store still belongs to that same signed-in session, so
+// a late success can never mutate a newer session's state. A plain session
+// clear (definitive refresh failure) still renders its error; a different
+// signed-in session (relogin) drops the stale response entirely.
+const viewSessionId = ref<string | null>(auth.sessionId)
+function sessionChangedToAnotherLogin(): boolean {
+  return auth.sessionId != null && auth.sessionId !== viewSessionId.value
+}
 
 const profile = ref<User | null>(null)
 const username = ref('')
@@ -37,9 +46,12 @@ async function load(): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    profile.value = await fetchProfile()
+    const result = await fetchProfile()
+    if (sessionChangedToAnotherLogin()) return
+    profile.value = result
     username.value = profile.value.username || ''
   } catch (err) {
+    if (sessionChangedToAnotherLogin()) return
     error.value = apiErrorMessage(t, err)
   } finally {
     loading.value = false
@@ -60,10 +72,12 @@ async function onCreateTelegramCode(): Promise<void> {
       email: profile.value.email,
       password,
     })
+    if (sessionChangedToAnotherLogin()) return
     telegramCode.value = result.code
     telegramCodeExpires.value = result.expires_in
     telegramMessage.value = t('profile.telegramCodeReady')
   } catch (err) {
+    if (sessionChangedToAnotherLogin()) return
     telegramError.value = telegramBindingErrorMessage(t, err)
   } finally {
     creatingTelegramCode.value = false
@@ -85,12 +99,15 @@ async function onSaveUsername(): Promise<void> {
   error.value = ''
   message.value = ''
   try {
-    profile.value = await updateProfile({ username: username.value.trim() })
+    const result = await updateProfile({ username: username.value.trim() })
+    if (sessionChangedToAnotherLogin()) return
+    profile.value = result
     if (auth.user && profile.value.username != null) {
       auth.user.username = profile.value.username
     }
     message.value = t('profile.saved')
   } catch (err) {
+    if (sessionChangedToAnotherLogin()) return
     error.value = apiErrorMessage(t, err)
   } finally {
     saving.value = false
@@ -106,10 +123,12 @@ async function onChangePassword(): Promise<void> {
       old_password: oldPassword.value,
       new_password: newPassword.value,
     })
+    if (sessionChangedToAnotherLogin()) return
     oldPassword.value = ''
     newPassword.value = ''
     message.value = t('profile.passwordChanged')
   } catch (err) {
+    if (sessionChangedToAnotherLogin()) return
     error.value = apiErrorMessage(t, err)
   } finally {
     changingPassword.value = false

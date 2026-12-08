@@ -43,6 +43,7 @@ describe('JSON request transports', () => {
 
   it('preserves the upstream prefix and envelope while accepting raw root JSON', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'access-token',
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -63,12 +64,14 @@ describe('JSON request transports', () => {
 
   it('shares one session refresh across upstream and root requests', async () => {
     let accessToken = 'expired-token'
+    const sessionAtStart = 'session-a'
     const refreshSession = vi.fn(async () => {
       accessToken = 'fresh-token'
       return accessToken
     })
     const clearSession = vi.fn()
-    configureApiClient({ getAccessToken: () => accessToken, refreshSession, clearSession })
+    configureApiClient({
+      getSessionId: () => sessionAtStart, getAccessToken: () => accessToken, refreshSession, clearSession })
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       if (new Headers(init?.headers).get('Authorization') === 'Bearer expired-token') {
         return new Response(JSON.stringify({ message: 'Expired' }), { status: 401 })
@@ -98,6 +101,7 @@ describe('JSON request transports', () => {
 
   it('uses the same API errors for raw root responses', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'access-token',
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -111,6 +115,7 @@ describe('JSON request transports', () => {
   it('does not clear the session when refresh is transient (null result)', async () => {
     const clearSession = vi.fn()
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'expired-token',
       refreshSession: async () => null,
       clearSession,
@@ -123,6 +128,7 @@ describe('JSON request transports', () => {
   it('clears the session when the refresh handler throws a definitive error', async () => {
     const clearSession = vi.fn()
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'expired-token',
       refreshSession: async () => { throw new ApiError('bad grant', 401, 401) },
       clearSession,
@@ -135,6 +141,7 @@ describe('JSON request transports', () => {
   it('preserves the session when the refresh handler throws a transient error', async () => {
     const clearSession = vi.fn()
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'expired-token',
       refreshSession: async () => { throw new ApiError('boom', 502, 502) },
       clearSession,
@@ -172,6 +179,7 @@ describe('API error details and transport boundaries', () => {
 
   it('preserves Sub2API reason, code and HTTP status on rejected responses', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'access-token',
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -197,6 +205,7 @@ describe('API error details and transport boundaries', () => {
 
   it('keeps the relay machine error separate from the raw HTTP message', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => 'access-token',
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -218,6 +227,7 @@ describe('API error details and transport boundaries', () => {
 
   it.each([429, 502])('retains the HTTP status of a malformed %i response', async status => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => null,
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -231,6 +241,7 @@ describe('API error details and transport boundaries', () => {
 
   it('keeps success malformed JSON handling distinct from transport failures', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => null,
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -244,6 +255,7 @@ describe('API error details and transport boundaries', () => {
 
   it('wraps fetch failures as network errors but leaves AbortError untouched', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => null,
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -259,6 +271,7 @@ describe('API error details and transport boundaries', () => {
 
   it('wraps response read failures as network errors', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => null,
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -274,6 +287,7 @@ describe('API error details and transport boundaries', () => {
 
   it('does not swallow local JSON serialization failures', async () => {
     configureApiClient({
+      getSessionId: () => 'session-a',
       getAccessToken: () => null,
       refreshSession: async () => null,
       clearSession: () => undefined,
@@ -312,5 +326,97 @@ describe('apiErrorMessage', () => {
       .toBe('auth.invalidCredentials')
     expect(apiErrorMessage(t, new ApiError('Invalid JSON response', -1, 200)))
       .toBe('common.invalidResponse')
+  })
+})
+
+describe('request identity binding', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it('never recaptures a newer session between the 401 and the replay', async () => {
+    let persistedSessionId = 'session-a'
+    let persistedToken = 'token-a'
+    configureApiClient({
+      getSessionId: () => persistedSessionId,
+      getAccessToken: () => persistedToken,
+      refreshSession: async () => ({ status: 'refreshed', accessToken: 'token-a2' }),
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('Authorization') === 'Bearer token-a') {
+        // A newer session lands between the first send and the replay.
+        persistedSessionId = 'session-b'
+        persistedToken = 'token-b'
+        return new Response(null, { status: 401 })
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest('/user/profile')).rejects.toThrow('Unauthorized')
+    // The replay never fired with the new session's Bearer.
+    const authz = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))
+    expect(authz).toEqual(['Bearer token-a'])
+  })
+
+  it('does not spend a refresh for a session that is no longer the persisted owner', async () => {
+    let persistedSessionId = 'session-a'
+    configureApiClient({
+      getSessionId: () => persistedSessionId,
+      getAccessToken: () => 'token-a',
+      refreshSession: async () => ({ status: 'refreshed', accessToken: 'fresh' }),
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('Authorization') === 'Bearer token-a') {
+        persistedSessionId = 'session-b'
+        return new Response(null, { status: 401 })
+      }
+      return new Response(JSON.stringify({ code: 0, data: {} }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest('/user/profile')).rejects.toThrow('Unauthorized')
+    const refreshCalls = fetchMock.mock.calls.filter(([url]) => String(url).includes('/auth/refresh'))
+    expect(refreshCalls).toHaveLength(0)
+  })
+
+  it('drops a parsed success body when the session changed after the fetch', async () => {
+    let persistedSessionId = 'session-a'
+    configureApiClient({
+      getSessionId: () => persistedSessionId,
+      getAccessToken: () => 'token-a',
+      refreshSession: async () => null,
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn(async () => {
+      // Resolve the body after a switch: identity is re-checked post-parse.
+      persistedSessionId = 'session-b'
+      return new Response(JSON.stringify({ code: 0, data: { secret: true } }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest('/user/profile')).rejects.toThrow('Unauthorized')
+  })
+
+  it('retries with the same-session refreshed token when the identity holds', async () => {
+    const persistedSessionId = 'session-a'
+    let persistedToken = 'expired'
+    configureApiClient({
+      getSessionId: () => persistedSessionId,
+      getAccessToken: () => persistedToken,
+      refreshSession: async () => {
+        persistedToken = 'fresh'
+        return { status: 'refreshed', accessToken: 'fresh' }
+      },
+      clearSession: () => undefined,
+    })
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (new Headers(init?.headers).get('Authorization') === 'Bearer expired') {
+        return new Response(null, { status: 401 })
+      }
+      return new Response(JSON.stringify({ code: 0, data: { ok: true } }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(apiRequest('/user/profile')).resolves.toEqual({ ok: true })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const authz = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'))
+    expect(authz).toEqual(['Bearer expired', 'Bearer fresh'])
   })
 })
