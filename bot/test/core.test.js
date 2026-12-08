@@ -4,7 +4,7 @@ import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import Redis from 'ioredis';
 import { createCore } from '../src/core.js';
-import { createBot, createTelegramTransport, telegramTimeoutMs, TELEGRAM_LONG_POLL_TIMEOUT_SECONDS } from '../src/index.js';
+import { createBot, createTelegramTransport, parseTelegramJson, telegramTimeoutMs, TELEGRAM_LONG_POLL_TIMEOUT_SECONDS } from '../src/index.js';
 
 const redisUrl = process.env.BOT_TEST_REDIS_URL;
 const encryptionKey = Buffer.alloc(32, 7);
@@ -105,22 +105,32 @@ async function withBot(run, { env: extraEnv = {}, fetchImpl = sub2apiFetch() } =
   });
 }
 
-const messageUpdate = (chatId, text, languageCode) => ({
-  message: {
-    chat: { id: Number(chatId), type: 'private' },
-    ...(languageCode ? { from: { id: Number(chatId), language_code: languageCode } } : {}),
-    text,
-  },
-});
+// Fixtures are built as raw JSON text and parsed through the same lossless
+// ingress parser as the real Telegram transport, so exact chat/from IDs are
+// never rounded by Number(chatId). Inserting IDs as raw decimal text keeps
+// values above Number.MAX_SAFE_INTEGER exact, just like Telegram's wire form.
+const telegramIdText = value => {
+  const text = String(value);
+  assert.match(text, /^-?[1-9][0-9]*$|^-?0$/, 'fixture IDs must be raw decimal text');
+  return text;
+};
 
-const callbackUpdate = (chatId, data, { fromId = chatId, languageCode, chatType = 'private', callbackId = `cb-${randomUUID()}` } = {}) => ({
-  callback_query: {
-    id: callbackId,
-    from: { id: Number(fromId), ...(languageCode ? { language_code: languageCode } : {}) },
-    message: { chat: { id: Number(chatId), type: chatType } },
-    data,
-  },
-});
+const messageUpdate = (chatId, text, languageCode) => parseTelegramJson(`{
+  "message": {
+    "chat": { "id": ${telegramIdText(chatId)}, "type": "private" },
+    ${languageCode ? `"from": { "id": ${telegramIdText(chatId)}, "language_code": ${JSON.stringify(languageCode)} },` : ''}
+    "text": ${JSON.stringify(text)}
+  }
+}`);
+
+const callbackUpdate = (chatId, data, { fromId = chatId, languageCode, chatType = 'private', callbackId = `cb-${randomUUID()}` } = {}) => parseTelegramJson(`{
+  "callback_query": {
+    "id": ${JSON.stringify(callbackId)},
+    "from": { "id": ${telegramIdText(fromId)}${languageCode ? `, "language_code": ${JSON.stringify(languageCode)}` : ''} },
+    "message": { "chat": { "id": ${telegramIdText(chatId)}, "type": ${JSON.stringify(chatType)} } },
+    "data": ${JSON.stringify(data)}
+  }
+}`);
 
 async function bindChat({ core, bot }, chatId, userId, languageCode) {
   const { code } = await core.issue(user(userId), String(chatId));
@@ -989,4 +999,88 @@ test('Russian temporary account text preserves the binding', async () => {
     assert.equal(sends.at(-1).text, 'Сервис аккаунта Cshell временно недоступен. Повторите попытку позже.');
     assert.equal((await core.getSessionForChat('980')).id, 1107);
   }, { fetchImpl });
+});
+
+test('raw Telegram message text preserves chat IDs above Number.MAX_SAFE_INTEGER and redeems the exact chat code', async () => {
+  const exactChatId = '9007199254740993';
+  const rawUpdate = text => `{"ok":true,"result":[{"update_id":9007199254740999,"message":{"message_id":9,"from":{"id":9007199254740993,"language_code":"en"},"chat":{"id":9007199254740993,"type":"private"},"date":1700000000,"text":${JSON.stringify(text)}}}]}`;
+  const transportResult = parseTelegramJson(rawUpdate('/start'));
+  assert.equal(transportResult.result[0].message.chat.id, exactChatId);
+  assert.equal(transportResult.result[0].message.from.id, exactChatId);
+  await withBot(async ({ bot, core, sends }) => {
+    const sentBefore = sends.length;
+    await bot.handleUpdate(parseTelegramJson(rawUpdate('/start')).result[0]);
+    assert.equal(sends.length, sentBefore + 1);
+    assert.equal(sends.at(-1).text, `Your Telegram chat ID is ${exactChatId}. Enter it in Cshell Profile to link this private chat.`);
+
+    const { code } = await core.issue(user(1201), exactChatId);
+    await bot.handleUpdate(parseTelegramJson(rawUpdate(`/start ${code}`)).result[0]);
+    assert.equal(sends.at(-1).text, 'Account linked. Use /account to view your account details.');
+    assert.equal(callbackData(sends.at(-1), 'ac:'), `ac:${exactChatId}`);
+    assert.equal((await core.getSessionForChat(exactChatId)).id, 1201);
+
+    const wrongChat = 9007199254740992;
+    const wrongRaw = `{"ok":true,"result":[{"update_id":9007199254741000,"message":{"message_id":10,"from":{"id":${wrongChat},"language_code":"en"},"chat":{"id":${wrongChat},"type":"private"},"date":1700000000,"text":"/account"}}]}`;
+    const sentBeforeWrong = sends.length;
+    await bot.handleUpdate(parseTelegramJson(wrongRaw).result[0]);
+    assert.equal(sends.at(-1).chat_id, String(wrongChat), 'rounded neighbour must not reuse the exact chat binding');
+    assert.equal(sends.length, sentBeforeWrong + 1);
+    assert.equal(sends.at(-1).text, 'Authorization expired. Sign in to Cshell and authorize this bot again.');
+    assert.equal((await core.getSessionForChat(exactChatId)).id, 1201);
+  });
+});
+
+test('raw Telegram callback text preserves chat and sender IDs above Number.MAX_SAFE_INTEGER through account lookup', async () => {
+  const exactChatId = '9007199254740993';
+  const rawCallback = data => `{"ok":true,"result":[{"update_id":9007199254741001,"callback_query":{"id":"callback-exact-9007199254740993","from":{"id":9007199254740993,"language_code":"en"},"message":{"message_id":11,"from":{"id":1234567890123456789},"chat":{"id":9007199254740993,"type":"private"},"date":1700000000},"data":${JSON.stringify(data)}}}]}`;
+  const transportResult = parseTelegramJson(rawCallback(`ac:${exactChatId}`));
+  assert.equal(transportResult.result[0].callback_query.message.chat.id, exactChatId);
+  assert.equal(transportResult.result[0].callback_query.from.id, exactChatId);
+  assert.equal(transportResult.result[0].callback_query.message.from.id, '1234567890123456789', 'any from object keeps its exact id text');
+  await withBot(async ({ bot, core, sends, acks }) => {
+    await bindChat({ core, bot }, exactChatId, 1202);
+    const ackBefore = acks.length;
+    await bot.handleUpdate(parseTelegramJson(rawCallback(`ac:${exactChatId}`)).result[0]);
+    assert.equal(acks.length, ackBefore + 1);
+    assert.equal(acks.at(-1).callback_query_id, 'callback-exact-9007199254740993');
+    assert.equal(sends.at(-1).chat_id, exactChatId);
+    assert.match(sends.at(-1).text, /Email: 1202@example\.test/);
+    assert.equal((await core.getSessionForChat(exactChatId)).id, 1202);
+  });
+});
+
+test('Telegram transport parses raw getUpdates text without rounding exact chat and from IDs', async () => {
+  const rawBody = '{"ok":true,"result":[{"update_id":9007199254740999,"message":{"message_id":9,"from":{"id":9007199254740993,"language_code":"en"},"chat":{"id":9007199254740993,"type":"private"},"date":1700000000,"text":"/start"}}]}';
+  const transport = createTelegramTransport({
+    botToken: '123:secret',
+    fetchImpl: async () => new Response(rawBody, { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  const result = await transport('getUpdates', { offset: 3, timeout: TELEGRAM_LONG_POLL_TIMEOUT_SECONDS, allowed_updates: ['message', 'callback_query'] });
+  assert.equal(result.result[0].message.chat.id, '9007199254740993');
+  assert.equal(result.result[0].message.from.id, '9007199254740993');
+});
+
+test('parseTelegramJson preserves exact negative group IDs and ignores ID-looking strings', async () => {
+  const exactGroupId = '-1001234567890123';
+  const raw = '{"message":{"chat":{"id":-1001234567890123,"type":"supergroup"},"text":"fake {\\"chat\\":{\\"id\\":42}} and \\"from\\":9007199254740993"}}';
+  const parsed = parseTelegramJson(raw);
+  assert.equal(parsed.message.chat.id, exactGroupId);
+  assert.match(parsed.message.text, /"chat":\{"id":42\}/);
+  await withBot(async ({ bot, sends }) => {
+    const sentBefore = sends.length;
+    await bot.handleUpdate(parsed);
+    assert.equal(sends.length, sentBefore, 'supergroup updates must remain ignored');
+  });
+});
+
+test('parseTelegramJson handles whitespace, nested chat objects, and duplicate id keys like JSON.parse', () => {
+  const parsed = parseTelegramJson(`{
+    "message" : {
+      "chat" : { "photo" : [{ "id" : 42 }], "id" : 111, "id" : 9007199254740993, "type" : "private" },
+      "from" : { "id" : 9007199254740993 }
+    }
+  }`);
+  assert.equal(parsed.message.chat.id, '9007199254740993', 'last duplicate direct id wins');
+  assert.equal(parsed.message.from.id, '9007199254740993');
+  assert.equal(parsed.message.chat.photo[0].id, 42, 'nested non-chat IDs keep ordinary parsing');
 });
