@@ -4,10 +4,14 @@
  *
  * Cshell serves the downloaded production build and reverse-proxies a real
  * Sub2API reachable at CSHELL_BASE_URL. There is no API mocking, no fixture
- * server and no interception of business responses: every assertion below is
- * made against the deployed backend. The only routing rule is a loopback guard
- * that aborts non-loopback destinations, so a leaked external dependency fails
- * loudly instead of silently leaving the machine.
+ * server and no interception or fabrication of business responses: every
+ * assertion below is made against the deployed backend. The only routing
+ * rules are a loopback guard that aborts non-loopback destinations (so a
+ * leaked external dependency fails loudly instead of silently leaving the
+ * machine) and, in one dedicated check, a one-shot request-side rewrite of a
+ * single same-origin `Authorization` header before forwarding to the real
+ * backend — the backend still decides every status, and persisted
+ * credentials are never changed.
  *
  * Required environment:
  *   CSHELL_BASE_URL                default http://127.0.0.1:18080 (loopback only)
@@ -2269,8 +2273,69 @@ try {
     await check(
       'profile username update persists and is reverted',
       async () => {
-        await gotoRoute(page, '/profile')
-        await waitForWorkspace(page)
+        // One-shot access-token-only rejection on this very profile load: the
+        // stored refresh token stays valid, the request-side rewrite forwards
+        // to the real backend (which decides the 401; no response fabricated,
+        // no credential changed), and the production frontend must refresh,
+        // retry this read, and stay authenticated before username assertions.
+        const initialRefreshToken = await storageValue(page, 'refresh_token')
+        const initialUser = await storageValue(page, 'auth_user')
+        assert.ok(initialRefreshToken, 'profile flow did not persist a refresh token')
+        assert.ok(initialUser, 'profile flow did not persist an authenticated user')
+        let armed = true
+        const corruptProfileAuthorization = async (route) => {
+          const request = route.request()
+          let url
+          try { url = new URL(request.url()) } catch { await route.fallback(); return }
+          if (!armed || request.method() !== 'GET' || url.origin !== baseOrigin || url.pathname !== '/api/v1/user/profile') { await route.fallback(); return }
+          armed = false
+          await route.continue({ headers: { ...request.headers(), authorization: 'Bearer invalid' } })
+        }
+        const isProfile = (candidate) => {
+          try {
+            const url = new URL(candidate.url())
+            return url.origin === baseOrigin && url.pathname === '/api/v1/user/profile' && candidate.request().method() === 'GET'
+          } catch { return false }
+        }
+        const isRefresh = (candidate) => {
+          try {
+            const url = new URL(candidate.url())
+            return url.origin === baseOrigin && url.pathname === '/api/v1/auth/refresh' && candidate.request().method() === 'POST'
+          } catch { return false }
+        }
+        const profile401Promise = page.waitForResponse((c) => isProfile(c) && c.status() === 401, { timeout: 30_000 })
+        const profileRetryPromise = page.waitForResponse((c) => isProfile(c) && c.status() === 200, { timeout: 30_000 })
+        const refreshResponsePromise = page.waitForResponse(isRefresh, { timeout: 30_000 })
+        const allResponses = Promise.all([profile401Promise, profileRetryPromise, refreshResponsePromise])
+        allResponses.catch(() => {})
+        await context.route('**/api/v1/user/profile', corruptProfileAuthorization)
+        const expectation = expectNegative(tracker, {
+          method: 'GET',
+          pathname: '/api/v1/user/profile',
+          status: 401,
+          count: 1,
+        })
+        try {
+          await gotoRoute(page, '/profile')
+          const [profile401, profileRetry, refreshResponse] = await allResponses
+          assert.equal(profile401.status(), 401, 'corrupted bearer was not rejected by the real backend')
+          assert.equal(refreshResponse.status(), 200, 'real refresh endpoint did not succeed')
+          assert.equal(profileRetry.status(), 200, 'retried profile request did not succeed')
+          await waitForWorkspace(page)
+          await settle(page)
+        } finally {
+          armed = false
+          await context.unroute('**/api/v1/user/profile', corruptProfileAuthorization).catch(() => {})
+          const outcome = expectation.dispose()
+          assert.equal(outcome.seen, outcome.expected, 'the declared 401 did not occur exactly once')
+        }
+        const rotatedRefreshToken = await storageValue(page, 'refresh_token')
+        const rotatedUser = await storageValue(page, 'auth_user')
+        assert.ok(rotatedRefreshToken, 'refresh did not persist a rotated refresh token')
+        assert.ok(rotatedRefreshToken !== initialRefreshToken, 'refresh token was not rotated by the real backend')
+        assert.ok(rotatedUser === initialUser, 'authenticated user changed across access-token refresh')
+        assert.equal(new URL(page.url()).pathname, '/profile')
+        assert.equal(await appShellCount(page), 1, 'refreshed page left the authenticated workspace')
         const form = page.locator('form.panel').first()
         await form.waitFor()
         const input = form.locator('input').first()
@@ -2309,9 +2374,26 @@ try {
           0,
           'profile page renders an error alert',
         )
+        // The same-session refresh above must also survive a protected
+        // reload: still on /profile, still authenticated, still one shell.
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
+        await waitForWorkspace(page)
+        await settle(page)
+        assert.equal(new URL(page.url()).pathname, '/profile')
+        assert.equal(await appShellCount(page), 1, 'reloaded protected route left the authenticated workspace')
         const metrics = await assertNoOverflow(page, 'profile')
         await screenshot(page, 'profile')
-        return { updated: unique, revertedTo: revertTo, metrics }
+        return {
+          updated: unique,
+          revertedTo: revertTo,
+          profile401: true,
+          refreshSucceeded: true,
+          profileRetried: true,
+          refreshTokenRotated: true,
+          authenticatedUserUnchanged: true,
+          protectedReloadAuthenticated: true,
+          metrics,
+        }
       },
       page,
     )

@@ -9,8 +9,16 @@ Client uses `data`. Non-zero `code` or HTTP 4xx/5xx are errors. Unauthenticated 
 
 ## Auth storage (browser)
 
-`localStorage`: `auth_token`, `refresh_token`, `auth_user`, `token_expires_at`  
+`localStorage`: `auth_token`, `refresh_token`, `auth_user`, `token_expires_at`, `auth_session_id`
 Requests: `Authorization: Bearer <access_token>`, `Accept: application/json`.
+
+`auth_session_id` is a non-secret logical-session identity. It is minted on
+login (and lazily for legacy sessions without one), preserved across token
+rotations, removed on logout, and used to bind every authenticated request to
+the session that started it: on a 401 (or after a response body is read) the
+client re-checks the persisted identity and refuses to refresh, replay, or
+commit results across session boundaries — including legacy sessions that
+carry no id yet.
 
 ## Evidence status
 
@@ -31,7 +39,7 @@ Pinned evidence (all links use the exact baseline):
 | POST | `/auth/register` | required `email` (email syntax), `password` (min 6); optional `verify_code`, `turnstile_token`, `tencent_captcha_ticket`, `tencent_captcha_randstr`, `invitation_code`, `promo_code`, `aff_code` | same auth payload |
 | POST | `/auth/send-verify-code` | `{ email, turnstile_token?, tencent_captcha_ticket?, tencent_captcha_randstr? }` | `{ message: string, countdown: number }` |
 | — | `/auth/verify-email` | **Not registered in pinned backend; mock-only assumption** | Register submits `verify_code` instead |
-| POST | `/auth/refresh` | `{ refresh_token }` | new tokens |
+| POST | `/auth/refresh` | `{ refresh_token }` | `access_token`, `refresh_token`, `expires_in`, `token_type` (no `user` — pinned `RefreshTokenResponse`; the client preserves the authenticated user/role from the current session) |
 | POST | `/auth/logout` | optional `{ refresh_token }` | message |
 | GET | `/auth/me` | Bearer | `User` |
 | GET | `/settings/public` | public | site flags (`registration_enabled`, `payment_enabled`, `subscription_enabled`, `billing_currency`, …) |
