@@ -62,11 +62,11 @@ node scripts/cshell-local-real.mjs reset  # 停服务并清空数据库卷
 ## 运行参数
 
 - `SUB2API_UPSTREAM`（必填）：固定上游 HTTP(S) origin，例如 `http://sub2api:8080`。不要附加路径、查询、片段或登录凭据。
-- `CSHELL_PUBLIC_URL`（可选）：浏览器访问的公开 origin，例如 `https://panel.example.com`。生产建议明确配置为对外 HTTPS 域名；不要附加路径。它不会替你在 Sub2API 或第三方平台登记回调。
+- `CSHELL_PUBLIC_URL`（可选）：浏览器访问的公开 origin，例如 `https://panel.example.com`。生产建议明确配置为对外 HTTPS 域名；不要附加路径。它不会替你在 Sub2API 或第三方平台登记回调。配置后，Cshell 转发给上游的 `X-Forwarded-Host`、`X-Forwarded-Port` 与 `X-Forwarded-Proto` 一律以该 origin 为准，不采用请求中的 Host 或入站转发头。
 - `CSHELL_LISTEN`：监听地址，默认 `0.0.0.0:8080`。本机开发可改成 `127.0.0.1:8080`。
 - `CSHELL_STATIC_DIR`：新版前端目录，默认 `web/dist`；镜像内为 `/app/web/dist`。
 - `CSHELL_CONNECT_TIMEOUT_SECS`：建立上游连接的超时，默认 `5`，允许 `1` 到 `300`。
-- `CSHELL_TRUSTED_PROXY_CIDRS`：可选的逗号分隔 IPv4/IPv6 CIDR，默认不信任任何入口；只有来自这些网段的入口才会被信任其转发头。
+- `CSHELL_TRUSTED_PROXY_CIDRS`：可选的逗号分隔 IPv4/IPv6 CIDR，默认不信任任何入口；只有来自这些网段的入口才会被信任其转发头。未配置 `CSHELL_PUBLIC_URL` 时，只有受信任入口发送且通过校验的 `X-Forwarded-Host` 才会生成上游的 `X-Forwarded-Host`/`X-Forwarded-Port`；未受信任来源的 Host（以及未受信任的入站转发头）不会被采用，即不发送这两个头。受信任入口没有发送有效的 `X-Forwarded-Host` 时同样不发送，不会回退到请求的 Host。
 
 ## 登录、隐私与入口配置
 
