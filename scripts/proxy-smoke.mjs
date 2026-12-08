@@ -132,8 +132,10 @@ try {
     check: (req) => {
       assert.match(req.headers['x-forwarded-for'] ?? '', /^127\.0\.0\.1$/);
       assert.equal(req.headers['x-forwarded-proto'], 'http');
-      assert.notEqual(req.headers['x-forwarded-host'], 'spoofed.example');
-      assert.notEqual(req.headers['x-forwarded-port'], '9');
+      // Untrusted peer + no CSHELL_PUBLIC_URL: inbound spoofed values and
+      // the dialled Host authority must not cross into XFH/XFP at all.
+      assert.equal(req.headers['x-forwarded-host'], undefined);
+      assert.equal(req.headers['x-forwarded-port'], undefined);
     },
   });
   const login = JSON.stringify({ email: 'mock@example.test', password: 'not-a-real-secret' });
