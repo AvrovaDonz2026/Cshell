@@ -2273,8 +2273,69 @@ try {
     await check(
       'profile username update persists and is reverted',
       async () => {
-        await gotoRoute(page, '/profile')
-        await waitForWorkspace(page)
+        // One-shot access-token-only rejection on this very profile load: the
+        // stored refresh token stays valid, the request-side rewrite forwards
+        // to the real backend (which decides the 401; no response fabricated,
+        // no credential changed), and the production frontend must refresh,
+        // retry this read, and stay authenticated before username assertions.
+        const initialRefreshToken = await storageValue(page, 'refresh_token')
+        const initialUser = await storageValue(page, 'auth_user')
+        assert.ok(initialRefreshToken, 'profile flow did not persist a refresh token')
+        assert.ok(initialUser, 'profile flow did not persist an authenticated user')
+        let armed = true
+        const corruptProfileAuthorization = async (route) => {
+          const request = route.request()
+          let url
+          try { url = new URL(request.url()) } catch { await route.fallback(); return }
+          if (!armed || request.method() !== 'GET' || url.origin !== baseOrigin || url.pathname !== '/api/v1/user/profile') { await route.fallback(); return }
+          armed = false
+          await route.continue({ headers: { ...request.headers(), authorization: 'Bearer invalid' } })
+        }
+        const isProfile = (candidate) => {
+          try {
+            const url = new URL(candidate.url())
+            return url.origin === baseOrigin && url.pathname === '/api/v1/user/profile' && candidate.request().method() === 'GET'
+          } catch { return false }
+        }
+        const isRefresh = (candidate) => {
+          try {
+            const url = new URL(candidate.url())
+            return url.origin === baseOrigin && url.pathname === '/api/v1/auth/refresh' && candidate.request().method() === 'POST'
+          } catch { return false }
+        }
+        const profile401Promise = page.waitForResponse((c) => isProfile(c) && c.status() === 401, { timeout: 30_000 })
+        const profileRetryPromise = page.waitForResponse((c) => isProfile(c) && c.status() === 200, { timeout: 30_000 })
+        const refreshResponsePromise = page.waitForResponse(isRefresh, { timeout: 30_000 })
+        const allResponses = Promise.all([profile401Promise, profileRetryPromise, refreshResponsePromise])
+        allResponses.catch(() => {})
+        await context.route('**/api/v1/user/profile', corruptProfileAuthorization)
+        const expectation = expectNegative(tracker, {
+          method: 'GET',
+          pathname: '/api/v1/user/profile',
+          status: 401,
+          count: 1,
+        })
+        try {
+          await gotoRoute(page, '/profile')
+          const [profile401, profileRetry, refreshResponse] = await allResponses
+          assert.equal(profile401.status(), 401, 'corrupted bearer was not rejected by the real backend')
+          assert.equal(refreshResponse.status(), 200, 'real refresh endpoint did not succeed')
+          assert.equal(profileRetry.status(), 200, 'retried profile request did not succeed')
+          await waitForWorkspace(page)
+          await settle(page)
+        } finally {
+          armed = false
+          await context.unroute('**/api/v1/user/profile', corruptProfileAuthorization).catch(() => {})
+          const outcome = expectation.dispose()
+          assert.equal(outcome.seen, outcome.expected, 'the declared 401 did not occur exactly once')
+        }
+        const rotatedRefreshToken = await storageValue(page, 'refresh_token')
+        const rotatedUser = await storageValue(page, 'auth_user')
+        assert.ok(rotatedRefreshToken, 'refresh did not persist a rotated refresh token')
+        assert.ok(rotatedRefreshToken !== initialRefreshToken, 'refresh token was not rotated by the real backend')
+        assert.ok(rotatedUser === initialUser, 'authenticated user changed across access-token refresh')
+        assert.equal(new URL(page.url()).pathname, '/profile')
+        assert.equal(await appShellCount(page), 1, 'refreshed page left the authenticated workspace')
         const form = page.locator('form.panel').first()
         await form.waitFor()
         const input = form.locator('input').first()
@@ -2313,9 +2374,26 @@ try {
           0,
           'profile page renders an error alert',
         )
+        // The same-session refresh above must also survive a protected
+        // reload: still on /profile, still authenticated, still one shell.
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
+        await waitForWorkspace(page)
+        await settle(page)
+        assert.equal(new URL(page.url()).pathname, '/profile')
+        assert.equal(await appShellCount(page), 1, 'reloaded protected route left the authenticated workspace')
         const metrics = await assertNoOverflow(page, 'profile')
         await screenshot(page, 'profile')
-        return { updated: unique, revertedTo: revertTo, metrics }
+        return {
+          updated: unique,
+          revertedTo: revertTo,
+          profile401: true,
+          refreshSucceeded: true,
+          profileRetried: true,
+          refreshTokenRotated: true,
+          authenticatedUserUnchanged: true,
+          protectedReloadAuthenticated: true,
+          metrics,
+        }
       },
       page,
     )
@@ -2353,117 +2431,6 @@ try {
       'the user-flow tracker still holds an undeclared negative expectation',
     )
     await context.close()
-  }
-
-  // Dedicated-context access-token-only rejection: the stored refresh token
-  // remains valid, so the production frontend must refresh against the real
-  // backend, retry, and stay authenticated. A fresh login here keeps token
-  // rotation out of the serialized sessionState reused by the matrix below.
-  // The single request-side rewrite forwards to the real backend, which
-  // decides the 401; no response is fabricated and no credential is changed.
-  {
-    const refreshContext = await browser.newContext({
-      viewport: { width: 1440, height: 1000 },
-      locale: 'en-US',
-      timezoneId: 'UTC',
-      colorScheme: 'light',
-    })
-    await guardExternal(refreshContext)
-    const refreshPage = await refreshContext.newPage()
-    refreshPage.setDefaultTimeout(30_000)
-    refreshPage.setDefaultNavigationTimeout(60_000)
-    const refreshTracker = track(refreshPage, 'token-only-refresh')
-    try {
-      await check(
-        'access-token-only rejection refreshes via the real backend and stays authenticated',
-        async () => {
-          await loginAsUser(refreshPage)
-          const initialRefreshToken = await storageValue(refreshPage, 'refresh_token')
-          const initialUser = await storageValue(refreshPage, 'auth_user')
-          assert.ok(initialRefreshToken, 'real login did not persist a refresh token')
-          assert.ok(initialUser, 'real login did not persist an authenticated user')
-
-          let armed = true
-          const corruptProfileAuthorization = async (route) => {
-            const request = route.request()
-            let url
-            try { url = new URL(request.url()) } catch { await route.fallback(); return }
-            if (!armed || request.method() !== 'GET' || url.origin !== baseOrigin || url.pathname !== '/api/v1/user/profile') { await route.fallback(); return }
-            armed = false
-            await route.continue({ headers: { ...request.headers(), authorization: 'Bearer invalid' } })
-          }
-          const isProfile = (candidate) => {
-            try {
-              const url = new URL(candidate.url())
-              return url.origin === baseOrigin && url.pathname === '/api/v1/user/profile' && candidate.request().method() === 'GET'
-            } catch { return false }
-          }
-          const isRefresh = (candidate) => {
-            try {
-              const url = new URL(candidate.url())
-              return url.origin === baseOrigin && url.pathname === '/api/v1/auth/refresh' && candidate.request().method() === 'POST'
-            } catch { return false }
-          }
-          // Attach handlers immediately so an early navigation failure cannot
-          // leave these waiting promises unhandled.
-          const profile401Promise = refreshPage.waitForResponse((c) => isProfile(c) && c.status() === 401, { timeout: 30_000 })
-          const profileRetryPromise = refreshPage.waitForResponse((c) => isProfile(c) && c.status() === 200, { timeout: 30_000 })
-          const refreshResponsePromise = refreshPage.waitForResponse(isRefresh, { timeout: 30_000 })
-          const allResponses = Promise.all([profile401Promise, profileRetryPromise, refreshResponsePromise])
-          allResponses.catch(() => {})
-          await refreshContext.route('**/api/v1/user/profile', corruptProfileAuthorization)
-          const expectation = expectNegative(refreshTracker, {
-            method: 'GET',
-            pathname: '/api/v1/user/profile',
-            status: 401,
-            count: 1,
-          })
-          try {
-            await gotoRoute(refreshPage, '/profile')
-            const [profile401, profileRetry, refreshResponse] = await allResponses
-            assert.equal(profile401.status(), 401, 'corrupted bearer was not rejected by the real backend')
-            assert.equal(refreshResponse.status(), 200, 'real refresh endpoint did not succeed')
-            assert.equal(profileRetry.status(), 200, 'retried profile request did not succeed')
-            await waitForWorkspace(refreshPage)
-            await settle(refreshPage)
-          } finally {
-            armed = false
-            await refreshContext.unroute('**/api/v1/user/profile', corruptProfileAuthorization).catch(() => {})
-            const outcome = expectation.dispose()
-            assert.equal(outcome.seen, outcome.expected, 'the declared 401 did not occur exactly once')
-          }
-          const rotatedRefreshToken = await storageValue(refreshPage, 'refresh_token')
-          const rotatedUser = await storageValue(refreshPage, 'auth_user')
-          assert.ok(rotatedRefreshToken, 'refresh did not persist a rotated refresh token')
-          assert.ok(rotatedRefreshToken !== initialRefreshToken, 'refresh token was not rotated by the real backend')
-          assert.ok(rotatedUser === initialUser, 'authenticated user changed across access-token refresh')
-          assert.equal(new URL(refreshPage.url()).pathname, '/profile')
-          assert.equal(await appShellCount(refreshPage), 1, 'refreshed page left the authenticated workspace')
-          await refreshPage.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 })
-          await waitForWorkspace(refreshPage)
-          await settle(refreshPage)
-          assert.equal(new URL(refreshPage.url()).pathname, '/profile')
-          assert.equal(await appShellCount(refreshPage), 1, 'reloaded protected route left the authenticated workspace')
-          await screenshot(refreshPage, 'token-only-refresh-profile')
-          return {
-            profile401: true,
-            refreshSucceeded: true,
-            profileRetried: true,
-            refreshTokenRotated: rotatedRefreshToken !== initialRefreshToken,
-            authenticatedUserUnchanged: rotatedUser === initialUser,
-            protectedReloadAuthenticated: true,
-          }
-        },
-        refreshPage,
-      )
-      assert.equal(
-        refreshTracker.expected.length,
-        0,
-        'the token-refresh tracker still holds an undeclared negative expectation',
-      )
-    } finally {
-      await refreshContext.close().catch(() => {})
-    }
   }
 
   /* ------------------------------------- desktop dark + tablet dark matrix */
