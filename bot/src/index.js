@@ -42,6 +42,104 @@ export function telegramTimeoutMs(method) {
     : TELEGRAM_QUICK_TIMEOUT_MS;
 }
 
+// Telegram sends chat/user IDs as JSON numbers, and JSON.parse rounds integers
+// beyond 2^53 before application code can see them, so String(chat.id) would
+// already be wrong for IDs such as 9007199254740993. Quote the exact integer
+// text of chat/from "id" fields before parsing, keeping every validator's
+// canonical decimal-string contract lossless end to end. This focuses only on
+// those objects: it tracks string escapes and object depth (direct "id" keys
+// only, last duplicate wins as in JSON.parse) instead of acting as a general
+// JSON parser; all other values keep normal JSON.parse semantics, including
+// their rounding, since nothing else depends on their exact integer text.
+export function parseTelegramJson(text) {
+  JSON.parse(text); // validate first: a malformed body must fail exactly as before.
+  const isSpace = ch => ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t';
+  const skipString = start => {
+    let i = start + 1;
+    while (i < text.length) {
+      if (text[i] === '\\') i += 2;
+      else if (text[i] === '"') return i + 1;
+      else i += 1;
+    }
+    return text.length;
+  };
+  const readKey = (start, end) => {
+    try { return JSON.parse(text.slice(start, end)); } catch { return null; }
+  };
+  const findObjectEnd = start => {
+    let depth = 0;
+    let i = start;
+    while (i < text.length) {
+      if (text[i] === '"') { i = skipString(i); continue; }
+      if (text[i] === '{' || text[i] === '[') depth += 1;
+      else if (text[i] === '}' || text[i] === ']') {
+        depth -= 1;
+        if (depth === 0) return i + 1;
+      }
+      i += 1;
+    }
+    return text.length;
+  };
+  // Span of the last direct integer "id" value in the object at [start, end), if any.
+  const idSpanInObject = (start, end) => {
+    let span = null;
+    let i = start + 1;
+    while (i < end) {
+      if (text[i] !== '"') { i += 1; continue; }
+      const keyEnd = skipString(i);
+      const key = readKey(i, keyEnd);
+      let j = keyEnd;
+      while (j < end && isSpace(text[j])) j += 1;
+      if (text[j] !== ':') { i = keyEnd; continue; }
+      j += 1;
+      while (j < end && isSpace(text[j])) j += 1;
+      if (key === 'id' && (text[j] === '-' || (text[j] >= '0' && text[j] <= '9'))) {
+        let k = text[j] === '-' ? j + 1 : j;
+        const digitsStart = k;
+        while (k < end && text[k] >= '0' && text[k] <= '9') k += 1;
+        if (k > digitsStart && text[k] !== '.' && text[k] !== 'e' && text[k] !== 'E') span = [j, k];
+        i = k;
+      } else if (text[j] === '{' || text[j] === '[') i = findObjectEnd(j);
+      else if (text[j] === '"') i = skipString(j);
+      else i = j;
+    }
+    return span;
+  };
+  const output = [];
+  let copiedUpTo = 0;
+  let cursor = 0;
+  while (cursor < text.length) {
+    if (text[cursor] !== '"') { cursor += 1; continue; }
+    const keyEnd = skipString(cursor);
+    const key = readKey(cursor, keyEnd);
+    let j = keyEnd;
+    while (j < text.length && isSpace(text[j])) j += 1;
+    if (text[j] !== ':') { cursor = keyEnd; continue; }
+    j += 1;
+    while (j < text.length && isSpace(text[j])) j += 1;
+    if ((key === 'chat' || key === 'from') && text[j] === '{') {
+      const objectEnd = findObjectEnd(j);
+      const span = idSpanInObject(j, objectEnd);
+      if (span) {
+        output.push(text.slice(copiedUpTo, span[0]), '"', text.slice(span[0], span[1]), '"');
+        copiedUpTo = span[1];
+      }
+      cursor = objectEnd;
+    } else cursor = keyEnd;
+  }
+  output.push(text.slice(copiedUpTo));
+  return JSON.parse(output.join(''));
+}
+
+// Telegram ingress now preserves chat/from IDs as exact decimal text; injected
+// update objects may still carry a Number, so accept both without re-rounding
+// a string that arrived exact.
+function telegramExactId(value) {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value) && Number.isInteger(value)) return String(value);
+  return null;
+}
+
 export function createTelegramTransport({ botToken, fetchImpl = fetch }) {
   return async (method, body) => {
     const response = await fetchImpl(`https://api.telegram.org/bot${botToken}/${method}`, {
@@ -51,7 +149,7 @@ export function createTelegramTransport({ botToken, fetchImpl = fetch }) {
       signal: AbortSignal.timeout(telegramTimeoutMs(method)),
     });
     if (!response.ok) throw new Error(`Telegram API ${response.status}`);
-    const result = await response.json();
+    const result = parseTelegramJson(await response.text());
     if (!result?.ok) throw new Error(`Telegram API rejected ${method}`);
     return result;
   };
@@ -214,8 +312,8 @@ async function account(chatId, locale) {
 
 async function handleMessage(message) {
   if (!message?.chat?.id || message.chat.type !== 'private' || typeof message.text !== 'string') return;
-  const chatId = String(message.chat.id);
-  if (!/^[1-9][0-9]{0,15}$/.test(chatId)) return;
+  const chatId = telegramExactId(message.chat.id);
+  if (!chatId || !/^[1-9][0-9]{0,15}$/.test(chatId)) return;
   const locale = resolveLocale(message.from?.language_code);
   const t = catalog[locale];
   const [command, code] = message.text.trim().split(/\s+/, 2);
@@ -245,8 +343,8 @@ async function handleCallbackQuery(query) {
   const chat = query?.message?.chat;
   const sender = query?.from;
   if (!query?.id || !sender || !chat || chat.type !== 'private' || !chat.id) return;
-  const chatId = String(chat.id);
-  if (!/^[1-9][0-9]{0,15}$/.test(chatId) || String(sender.id) !== chatId) return;
+  const chatId = telegramExactId(chat.id);
+  if (!chatId || !/^[1-9][0-9]{0,15}$/.test(chatId) || telegramExactId(sender.id) !== chatId) return;
   const match = typeof query.data === 'string' ? CALLBACK_DATA.exec(query.data) : null;
   if (!match || match[2] !== chatId) return;
   const action = match[1];
