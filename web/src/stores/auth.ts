@@ -114,17 +114,26 @@ export const useAuthStore = defineStore('auth', () => {
     sessionEpoch += 1
     clearRefs()
     clearSessionStorage()
-    if (!currentRefresh) return
     try {
-      await apiRequest('/auth/logout', {
-        method: 'POST',
-        body: { refresh_token: currentRefresh },
-        headers: currentAccess ? { Authorization: `Bearer ${currentAccess}` } : undefined,
-        skipRefresh: true,
-      })
+      if (currentRefresh) {
+        await apiRequest('/auth/logout', {
+          method: 'POST',
+          body: { refresh_token: currentRefresh },
+          headers: currentAccess ? { Authorization: `Bearer ${currentAccess}` } : undefined,
+          skipRefresh: true,
+        })
+      }
     } catch {
       // Local session is already gone; the upstream call is best-effort.
     }
+    // A refresh in another tab may still hold the shared lock and write a
+    // rotated session after the clear above. Queue a final clear behind
+    // that refresh under the same lock and await it, so the shared session
+    // storage is empty by the time logout() resolves.
+    await runWithRefreshLock(() => {
+      clearRefs()
+      clearSessionStorage()
+    })
   }
 
   async function refreshLocked(sentToken: string, startEpoch: number): Promise<RefreshOutcome> {
@@ -166,20 +175,22 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function runRefreshLocked(sentToken: string, startEpoch: number): Promise<RefreshOutcome> {
+  async function runWithRefreshLock<T>(operation: () => Promise<T> | T): Promise<T> {
     const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
     if (locks && typeof locks.request === 'function') {
       try {
-        return await locks.request('cshell-auth-refresh', () =>
-          refreshLocked(sentToken, startEpoch),
-        )
+        return await locks.request('cshell-auth-refresh', operation)
       } catch {
-        return refreshLocked(sentToken, startEpoch)
+        return operation()
       }
     }
-    // No Web Locks: in-tab single-flight (client) plus the storage compares
-    // in refreshLocked still prevent clearing a rotated session.
-    return refreshLocked(sentToken, startEpoch)
+    // No Web Locks: run unlocked. In-tab single-flight (client) plus the
+    // storage/epoch compares in refreshLocked still guard the refresh path.
+    return operation()
+  }
+
+  async function runRefreshLocked(sentToken: string, startEpoch: number): Promise<RefreshOutcome> {
+    return runWithRefreshLock(() => refreshLocked(sentToken, startEpoch))
   }
 
   async function refreshWithOutcome(): Promise<RefreshOutcome> {

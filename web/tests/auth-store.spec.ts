@@ -229,4 +229,86 @@ describe('auth store cross-tab and logout races', () => {
     expect(auth.accessToken).toBe('lock-access')
     expect(fetchMock).not.toHaveBeenCalled()
   })
+  it('keeps shared storage empty when logout queues behind a refresh holding the lock', async () => {
+    // Deterministic fake Web Locks: FIFO, one holder at a time, no timers.
+    interface QueuedLock {
+      callback: () => Promise<unknown> | unknown
+      resolve: (value: unknown) => void
+      reject: (err: unknown) => void
+    }
+    const lockNames: string[] = []
+    const lockQueue: QueuedLock[] = []
+    let lockHeld = false
+    let notifyQueued: () => void = () => undefined
+    const lockQueued = new Promise<void>((resolve) => {
+      notifyQueued = resolve
+    })
+    const grantNextLock = (): void => {
+      const next = lockQueue.shift()
+      if (!next) {
+        lockHeld = false
+        return
+      }
+      lockHeld = true
+      Promise.resolve()
+        .then(next.callback)
+        .then(next.resolve, next.reject)
+        .finally(grantNextLock)
+    }
+    const locks = {
+      request: (name: string, callback: () => Promise<unknown> | unknown) => {
+        lockNames.push(name)
+        if (!lockHeld) {
+          lockHeld = true
+          return Promise.resolve().then(callback).finally(grantNextLock)
+        }
+        notifyQueued()
+        return new Promise<unknown>((resolve, reject) => {
+          lockQueue.push({ callback, resolve, reject })
+        })
+      },
+    }
+    vi.stubGlobal('navigator', { ...window.navigator, locks })
+
+    const pendingRefresh = deferred<boolean>()
+    // Another tab's refresh holds the lock; when its POST resolves it writes
+    // the rotated session to shared storage before releasing the lock.
+    const foreignRefresh = locks.request('cshell-auth-refresh', async () => {
+      await pendingRefresh.promise
+      seedSession('ghost-access', 'ghost-refresh')
+    })
+
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 0, data: {} })))
+    vi.stubGlobal('fetch', fetchMock)
+    const auth = useAuthStore()
+    auth.hydrate()
+
+    let logoutResolved = false
+    const loggingOut = auth.logout().then(() => {
+      logoutResolved = true
+    })
+    // Logout must queue its final clear behind the in-flight refresh instead
+    // of resolving while that refresh can still repopulate storage.
+    await Promise.race([lockQueued, loggingOut])
+    expect(logoutResolved).toBe(false)
+    expect(auth.isAuthenticated).toBe(false)
+
+    pendingRefresh.resolve(true)
+    await foreignRefresh
+    await loggingOut
+
+    expect(logoutResolved).toBe(true)
+    expect(lockNames).toEqual(['cshell-auth-refresh', 'cshell-auth-refresh'])
+    expect(auth.accessToken).toBeNull()
+    expect(auth.refreshToken).toBeNull()
+    expect(auth.user).toBeNull()
+    expect(auth.isAuthenticated).toBe(false)
+    expect(readSession()).toEqual({ accessToken: null, refreshToken: null, user: null, expiresAt: null })
+
+    const logoutCall = fetchMock.mock.calls.find(([url]) => String(url).includes('/auth/logout'))
+    expect(logoutCall).toBeDefined()
+    const headers = new Headers(logoutCall?.[1]?.headers)
+    expect(headers.get('Authorization')).toBe('Bearer access-1')
+    expect(JSON.parse(String(logoutCall?.[1]?.body))).toEqual({ refresh_token: 'refresh-1' })
+  })
 })
