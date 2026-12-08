@@ -71,7 +71,7 @@ fn validated_host(proto: &str, host: &str) -> Option<Origin> {
 
 pub(crate) fn set_forwarding(
     headers: &mut HeaderMap,
-    uri: &Uri,
+    _uri: &Uri,
     peer: SocketAddr,
     trusted: &[IpNet],
     public: Option<&Origin>,
@@ -105,16 +105,17 @@ pub(crate) fn set_forwarding(
     } else {
         "http"
     };
+    // Fail closed across the proxy trust boundary: only a configured public
+    // origin, or a validated X-Forwarded-Host from a trusted peer, may
+    // become the upstream X-Forwarded-Host/Port. Never fall back to the
+    // URI/Host authority: for an untrusted peer it is attacker-controlled,
+    // and downstream consumers (e.g. OAuth callback resolution in the
+    // pinned backend) may let X-Forwarded-Host override the request host.
     let host = if trusted_peer {
         single(headers, "x-forwarded-host").and_then(|h| validated_host(proto, h))
     } else {
         None
-    }
-    .or_else(|| {
-        uri.authority()
-            .and_then(|h| validated_host(proto, h.as_str()))
-    })
-    .or_else(|| single(headers, "host").and_then(|h| validated_host(proto, h)));
+    };
     let origin = public.or(host.as_ref());
     let proto = origin.map_or(proto, |o| o.scheme.as_str());
     let discarded: Vec<_> = headers
@@ -245,8 +246,7 @@ fn rewrite_cookie(value: &HeaderValue, upstream: &Origin, public: &Origin) -> Op
 mod tests {
     use super::*;
 
-    #[test]
-    fn forwarding_discards_spoofing_and_stops_at_untrusted_hop() {
+    fn spoofable_headers() -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert("host", "local.test:8080".parse().unwrap());
         headers.insert(
@@ -257,6 +257,12 @@ mod tests {
         headers.insert("x-forwarded-host", "external.test:8443".parse().unwrap());
         headers.insert("forwarded", "for=spoofed".parse().unwrap());
         headers.insert("cf-connecting-ip", "1.1.1.1".parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn forwarding_discards_spoofing_and_stops_at_untrusted_hop() {
+        let mut headers = spoofable_headers();
         let mut trusted_headers = headers.clone();
         set_forwarding(
             &mut headers,
@@ -267,7 +273,6 @@ mod tests {
         );
         assert_eq!(headers["x-forwarded-for"], "192.0.2.1");
         assert_eq!(headers["x-forwarded-proto"], "http");
-        assert_eq!(headers["x-forwarded-host"], "local.test:8080");
         assert!(!headers.contains_key("forwarded"));
         assert!(!headers.contains_key("cf-connecting-ip"));
         set_forwarding(
@@ -282,6 +287,113 @@ mod tests {
             "198.51.100.4, 10.1.1.1, 10.2.2.2"
         );
         assert_eq!(trusted_headers["x-forwarded-proto"], "https");
+        assert_eq!(trusted_headers["x-forwarded-host"], "external.test:8443");
         assert_eq!(trusted_headers["x-forwarded-port"], "8443");
+    }
+
+    #[test]
+    fn untrusted_peer_host_never_becomes_forwarded_host_or_port() {
+        // Direct attacker: untrusted peer, no public URL. neither its Host
+        // header nor a URI authority may cross into X-Forwarded-Host/Port,
+        // because downstream consumers may let XFH override Request.Host
+        // (e.g. OAuth callback resolution).
+        for uri in ["/test", "http://evil.test:6666/test"] {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", "evil.test:6666".parse().unwrap());
+            headers.insert("x-forwarded-host", "spoofed.test:6666".parse().unwrap());
+            headers.insert("x-forwarded-port", "6666".parse().unwrap());
+            set_forwarding(
+                &mut headers,
+                &uri.parse().unwrap(),
+                "192.0.2.1:1234".parse().unwrap(),
+                &[],
+                None,
+            );
+            assert_eq!(headers["x-forwarded-for"], "192.0.2.1");
+            assert_eq!(headers["x-forwarded-proto"], "http");
+            assert!(!headers.contains_key("x-forwarded-host"), "{uri}");
+            assert!(!headers.contains_key("x-forwarded-port"), "{uri}");
+        }
+    }
+
+    #[test]
+    fn trusted_peer_forwarded_host_is_preserved_when_validated() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", "internal.test:8080".parse().unwrap());
+        headers.insert("x-forwarded-host", "external.test:8443".parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        set_forwarding(
+            &mut headers,
+            &"/test".parse().unwrap(),
+            "10.2.2.2:1234".parse().unwrap(),
+            &["10.0.0.0/8".parse().unwrap()],
+            None,
+        );
+        assert_eq!(headers["x-forwarded-host"], "external.test:8443");
+        assert_eq!(headers["x-forwarded-port"], "8443");
+        assert_eq!(headers["x-forwarded-proto"], "https");
+    }
+
+    #[test]
+    fn trusted_peer_without_valid_forwarded_host_emits_none() {
+        for forwarded_host in [None, Some("bad/host"), Some("a.test,b.test")] {
+            let mut headers = HeaderMap::new();
+            headers.insert("host", "internal.test:8080".parse().unwrap());
+            if let Some(value) = forwarded_host {
+                headers.insert("x-forwarded-host", value.parse().unwrap());
+            }
+            set_forwarding(
+                &mut headers,
+                &"/test".parse().unwrap(),
+                "10.2.2.2:1234".parse().unwrap(),
+                &["10.0.0.0/8".parse().unwrap()],
+                None,
+            );
+            // Host fallback was removed; a trusted peer that presents no
+            // valid X-Forwarded-Host yields no forwarded host/port at all.
+            assert!(!headers.contains_key("x-forwarded-host"));
+            assert!(!headers.contains_key("x-forwarded-port"));
+        }
+    }
+
+    #[test]
+    fn public_url_overrides_untrusted_host_and_forwarded_host() {
+        // Configured public origin is canonical for host, port and proto,
+        // for both untrusted and trusted peers.
+        for (raw_public, host, port, proto) in [
+            (
+                "https://panel.example.com",
+                "panel.example.com",
+                "443",
+                "https",
+            ),
+            (
+                "http://panel.example.com:8080",
+                "panel.example.com:8080",
+                "8080",
+                "http",
+            ),
+        ] {
+            let public = Origin::parse(raw_public).unwrap();
+            for (peer, trusted) in [
+                ("192.0.2.1:1234", Vec::<IpNet>::new()),
+                ("10.2.2.2:1234", vec!["10.0.0.0/8".parse().unwrap()]),
+            ] {
+                let mut headers = HeaderMap::new();
+                headers.insert("host", "evil.test:6666".parse().unwrap());
+                headers.insert("x-forwarded-host", "spoofed.test:6666".parse().unwrap());
+                headers.insert("x-forwarded-proto", "https".parse().unwrap());
+                set_forwarding(
+                    &mut headers,
+                    &"/test".parse().unwrap(),
+                    peer.parse().unwrap(),
+                    &trusted,
+                    Some(&public),
+                );
+                assert_eq!(headers["x-forwarded-host"], host, "{raw_public} {peer}");
+                assert_eq!(headers["x-forwarded-port"], port, "{raw_public} {peer}");
+                assert_eq!(headers["x-forwarded-proto"], proto, "{raw_public} {peer}");
+            }
+        }
     }
 }

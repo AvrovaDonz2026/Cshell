@@ -230,7 +230,7 @@ CI 的真实后端功能浏览器测试仅由 `scripts/sub2api-browser.mjs` 执�
 - 上游登录、刷新、登出、注册、邮箱验证、Passkey 和每个启用的 OAuth 提供商；检查浏览器存储、Cookie、回调查询参数和错误回跳。
 - 用户 API key、模型列表、流式网关、MCP OAuth、图片/文件能力和 `/admin` 全部从 Cshell 入口访问。
 - 支付沙箱的订单创建、用户返回页、异步 webhook、重复通知、超时、退款和余额/订阅履约。确认供应商登记的回调地址保留原路径、方法、查询参数和签名输入。
-- HTTPS 反向代理的 Host、scheme、真实客户端 IP、WebSocket/流式响应、超时和请求体大小。配置 `CSHELL_TRUSTED_PROXY_CIDRS` 只信任实际入口网段，并在 Sub2API 中核对 `server.trusted_proxies`。
+- HTTPS 反向代理的 Host、scheme、真实客户端 IP、WebSocket/流式响应、超时和请求体大小。配置 `CSHELL_TRUSTED_PROXY_CIDRS` 只信任实际入口网段，并在 Sub2API 中核对 `server.trusted_proxies`。生产环境建议显式配置 `CSHELL_PUBLIC_URL`：其 host/port/scheme 将作为上游 `X-Forwarded-Host`/`X-Forwarded-Port`/`X-Forwarded-Proto` 的唯一来源；未配置时仅受信任入口经校验的 `X-Forwarded-Host` 会被采用，未受信任来源的 Host 不会生成这两个转发头。
 - CSP、Passkey RP ID/origin、支付 iframe、第三方脚本和浏览器隐私策略。不要把令牌、Cookie 或签名回调写入代理日志。
 
 ## 不在本次 CI 范围

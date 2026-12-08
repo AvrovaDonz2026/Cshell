@@ -52,6 +52,35 @@ async fn start_proxy(
     });
     (address, token, task)
 }
+async fn start_proxy_with_trusted(
+    upstream: SocketAddr,
+    public: Option<&str>,
+    static_dir: &str,
+    trusted: Option<&str>,
+) -> (SocketAddr, CancellationToken, JoinHandle<()>) {
+    let config = Config::from_lookup(|key| match key {
+        "SUB2API_UPSTREAM" => Some(format!("http://{upstream}")),
+        "CSHELL_PUBLIC_URL" => public.map(str::to_owned),
+        "CSHELL_STATIC_DIR" => Some(static_dir.into()),
+        "CSHELL_TRUSTED_PROXY_CIDRS" => trusted.map(str::to_owned),
+        "CSHELL_LISTEN" | "CSHELL_CONNECT_TIMEOUT_SECS" => None,
+        _ => None,
+    })
+    .unwrap();
+    let token = CancellationToken::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let proxy = router(config, token.clone());
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            proxy.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (address, token, task)
+}
 
 async fn mock(request: Request) -> Response<Body> {
     let path = request.uri().path().to_owned();
@@ -65,6 +94,9 @@ async fn mock(request: Request) -> Response<Body> {
         .unwrap()
         .to_owned();
     let forwarded_for = request.headers().get("x-forwarded-for").cloned();
+    let forwarded_host = request.headers().get("x-forwarded-host").cloned();
+    let forwarded_port = request.headers().get("x-forwarded-port").cloned();
+    let forwarded_proto = request.headers().get("x-forwarded-proto").cloned();
     let conn = request.headers().get(header::CONNECTION).cloned();
     let nominated = request.headers().get("x-secret-hop").is_some();
     let body = to_bytes(request.into_body(), usize::MAX).await.unwrap();
@@ -123,6 +155,21 @@ async fn mock(request: Request) -> Response<Body> {
                 yield Ok(hyper::body::Frame::data(bytes::Bytes::from_static(b"data: second\n\n")));
             };
             Response::new(Body::new(http_body_util::StreamBody::new(stream)))
+        }
+        "/forwarded" => {
+            let show = |value: &Option<HeaderValue>| {
+                value
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), |v| v.to_str().unwrap_or("").to_owned())
+            };
+            Body::from(format!(
+                "{}|{}|{}|{}",
+                show(&forwarded_for),
+                show(&forwarded_host),
+                show(&forwarded_port),
+                show(&forwarded_proto)
+            ))
+            .into_response()
         }
         _ => Body::from(format!(
             "{method}|{path}|{query}|{}|{}|{}|{}",
@@ -345,6 +392,89 @@ async fn streams_websocket_in_both_directions() {
     assert_eq!(
         client.next().await.unwrap().unwrap(),
         Message::Text("through tunnel".into())
+    );
+    token.cancel();
+    task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn untrusted_host_never_becomes_forwarded_host_or_port() {
+    let (upstream, upstream_task) =
+        start(Router::new().fallback(any(|r: Request| async move { mock(r).await }))).await;
+    // No public URL and no trusted proxies: peer is loopback-but-untrusted.
+    let (proxy, token, task) = start_proxy(upstream, None, "/missing").await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("http://{proxy}/forwarded"))
+        .header("host", "evil.test:6666")
+        .header("x-forwarded-host", "spoofed.test:6666")
+        .header("x-forwarded-port", "6666")
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    // XFF is rebuilt from the peer only; XFH/XFP are absent, not the
+    // attacker Host, spoofed forwarded values, or the dialled authority.
+    assert_eq!(response.text().await.unwrap(), "127.0.0.1|-|-|http");
+    token.cancel();
+    task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn trusted_peer_valid_forwarded_host_is_preserved() {
+    let (upstream, upstream_task) =
+        start(Router::new().fallback(any(|r: Request| async move { mock(r).await }))).await;
+    let (proxy, token, task) =
+        start_proxy_with_trusted(upstream, None, "/missing", Some("127.0.0.0/8")).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("http://{proxy}/forwarded"))
+        .header("x-forwarded-host", "external.test:8443")
+        .header("x-forwarded-proto", "https")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.text().await.unwrap(),
+        "127.0.0.1|external.test:8443|8443|https"
+    );
+    token.cancel();
+    task.abort();
+    upstream_task.abort();
+}
+
+#[tokio::test]
+async fn public_url_is_canonical_forwarded_origin() {
+    let (upstream, upstream_task) =
+        start(Router::new().fallback(any(|r: Request| async move { mock(r).await }))).await;
+    let (proxy, token, task) = start_proxy(upstream, Some("https://panel.test"), "/missing").await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("http://{proxy}/forwarded"))
+        .header("host", "evil.test:6666")
+        .header("x-forwarded-host", "spoofed.test:6666")
+        .header("x-forwarded-port", "6666")
+        .header("x-forwarded-proto", "http")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.text().await.unwrap(),
+        "127.0.0.1|panel.test|443|https"
     );
     token.cancel();
     task.abort();
