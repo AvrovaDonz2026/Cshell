@@ -4,7 +4,12 @@ import { ApiError, NetworkError } from './types'
 const API_PREFIX = '/api/v1'
 
 export type TokenReader = () => string | null
-export type RefreshHandler = () => Promise<string | null>
+export type RefreshOutcome =
+  | { status: 'refreshed'; accessToken: string }
+  | { status: 'transient' }
+  | { status: 'definitive' }
+  | { status: 'none' }
+export type RefreshHandler = () => Promise<RefreshOutcome | string | null>
 export type SessionClearer = () => void
 
 let getAccessToken: TokenReader = () =>
@@ -13,7 +18,7 @@ let getAccessToken: TokenReader = () =>
 let refreshSession: RefreshHandler = async () => null
 let clearSession: SessionClearer = () => undefined
 
-let refreshInFlight: Promise<string | null> | null = null
+let refreshInFlight: Promise<RefreshOutcome> | null = null
 
 export function configureApiClient(options: {
   getAccessToken: TokenReader
@@ -64,9 +69,45 @@ async function parseJson(response: Response): Promise<unknown> {
   }
 }
 
-async function tryRefresh(): Promise<string | null> {
+const DEFINITIVE_REFRESH_REASONS: Record<string, true> = {
+  invalid_grant: true,
+  INVALID_GRANT: true,
+  refresh_token_invalid: true,
+  REFRESH_TOKEN_INVALID: true,
+  invalid_refresh_token: true,
+  INVALID_REFRESH_TOKEN: true,
+}
+
+/**
+ * A refresh failure is definitive only when the server rejected the refresh
+ * token itself (HTTP/envelope 401 or a pinned invalid-grant reason). Network
+ * failures, aborts, malformed bodies, 429 and 5xx stay transient so the
+ * stored session is preserved for a later retry.
+ */
+export function isDefinitiveRefreshError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false
+  if (err.status === 401 || err.code === 401) return true
+  const reason = err.reason ?? err.relayError
+  return reason !== undefined && DEFINITIVE_REFRESH_REASONS[reason] === true
+}
+
+async function tryRefresh(): Promise<RefreshOutcome> {
   if (!refreshInFlight) {
-    refreshInFlight = refreshSession().finally(() => {
+    refreshInFlight = (async (): Promise<RefreshOutcome> => {
+      try {
+        const result = await refreshSession()
+        if (result && typeof result === 'object') return result
+        return result
+          ? { status: 'refreshed', accessToken: result }
+          : { status: 'transient' }
+      } catch (err) {
+        if (isDefinitiveRefreshError(err)) {
+          clearSession()
+          return { status: 'definitive' }
+        }
+        return { status: 'transient' }
+      }
+    })().finally(() => {
       refreshInFlight = null
     })
   }
@@ -112,11 +153,13 @@ async function requestJson(
   }
 
   if (response.status === 401 && auth && !skipRefresh) {
-    const nextToken = await tryRefresh()
-    if (nextToken) {
+    const outcome = await tryRefresh()
+    if (outcome.status === 'refreshed') {
       return requestJson(url, { ...options, skipRefresh: true })
     }
-    clearSession()
+    // Transient failures and "no session" must not clear the stored session:
+    // the next request retries the refresh. Definitive rejections already
+    // cleared it in the refresh handler / tryRefresh above.
     throw new ApiError('Unauthorized', 401, 401)
   }
 

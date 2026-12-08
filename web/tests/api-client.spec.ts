@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiRequest, configureApiClient, rootApiRequest, unwrapEnvelope } from '@/api/client'
+import { apiRequest, configureApiClient, isDefinitiveRefreshError, rootApiRequest, unwrapEnvelope } from '@/api/client'
 import { ApiError, NetworkError } from '@/api/types'
 import { apiErrorMessage } from '@/lib/apiError'
 
@@ -108,7 +108,7 @@ describe('JSON request transports', () => {
     await expect(rootApiRequest('/bot/v1/bindings/code')).rejects.toThrow('Chat ID rejected')
   })
 
-  it('clears the session when a root request cannot refresh', async () => {
+  it('does not clear the session when refresh is transient (null result)', async () => {
     const clearSession = vi.fn()
     configureApiClient({
       getAccessToken: () => 'expired-token',
@@ -117,7 +117,51 @@ describe('JSON request transports', () => {
     })
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })))
     await expect(rootApiRequest('/bot/v1/bindings/code')).rejects.toThrow('Unauthorized')
+    expect(clearSession).not.toHaveBeenCalled()
+  })
+
+  it('clears the session when the refresh handler throws a definitive error', async () => {
+    const clearSession = vi.fn()
+    configureApiClient({
+      getAccessToken: () => 'expired-token',
+      refreshSession: async () => { throw new ApiError('bad grant', 401, 401) },
+      clearSession,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })))
+    await expect(rootApiRequest('/bot/v1/bindings/code')).rejects.toThrow('Unauthorized')
     expect(clearSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the session when the refresh handler throws a transient error', async () => {
+    const clearSession = vi.fn()
+    configureApiClient({
+      getAccessToken: () => 'expired-token',
+      refreshSession: async () => { throw new ApiError('boom', 502, 502) },
+      clearSession,
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })))
+    await expect(rootApiRequest('/bot/v1/bindings/code')).rejects.toThrow('Unauthorized')
+    expect(clearSession).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['http 401', new ApiError('x', 401, 401)],
+    ['envelope code 401', new ApiError('x', 401, 0)],
+    ['invalid_grant reason', new ApiError('x', 400, 400, 'invalid_grant')],
+    ['REFRESH_TOKEN_INVALID relayError', new ApiError('x', 400, 400, undefined, 'REFRESH_TOKEN_INVALID')],
+  ])('classifies %s as definitive', (_label, err) => {
+    expect(isDefinitiveRefreshError(err)).toBe(true)
+  })
+
+  it.each([
+    ['429', new ApiError('x', 429, 429)],
+    ['502', new ApiError('x', 502, 502)],
+    ['network', new NetworkError()],
+    ['abort', new DOMException('Aborted', 'AbortError')],
+    ['invalid json', new ApiError('Invalid JSON response', -1, 502)],
+    ['plain', new Error('x')],
+  ])('classifies %s as transient', (_label, err) => {
+    expect(isDefinitiveRefreshError(err)).toBe(false)
   })
 })
 

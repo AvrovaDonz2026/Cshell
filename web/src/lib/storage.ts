@@ -62,3 +62,21 @@ export function clearSessionStorage(): void {
   localStorage.removeItem(KEYS.user)
   localStorage.removeItem(KEYS.expires)
 }
+
+/**
+ * Fires when another tab changes any session key (the `storage` event never
+ * fires in the tab that made the change). A null key means storage was
+ * cleared wholesale. Returns an unsubscribe function; safe no-op without a
+ * DOM window.
+ */
+export function subscribeSessionStorage(onChange: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => undefined
+  }
+  const sessionKeys = Object.values(KEYS) as string[]
+  const handler = (event: StorageEvent): void => {
+    if (event.key == null || sessionKeys.includes(event.key)) onChange()
+  }
+  window.addEventListener('storage', handler)
+  return () => window.removeEventListener('storage', handler)
+}
